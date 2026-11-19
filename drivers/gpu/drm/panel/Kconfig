@@ -107,6 +107,7 @@ config DRM_PANEL_BOE_TV101WUM_NL6
 	  Say Y here if you want to support for BOE TV101WUM and AUO KD101N80
 	  45NA WUXGA PANEL DSI Video Mode panel
 
+
 config DRM_PANEL_BOE_TV101WUM_LL2
 	tristate "BOE TV101WUM LL2 1200x1920 panel"
 	depends on OF
@@ -137,6 +138,15 @@ config DRM_PANEL_CHIPWEALTH_CH13726A
 	help
 	  Say Y here if you want to enable support for ChipWealth
 	  CH13726A-based display panels.
+
+config DRM_PANEL_BOE_TV101WXM_LL0
+	tristate "BOE TV101WXM LL0 800x1280 panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	help
+	  Say Y here if you want to support for BOE TV101WXM-ll0
+	  WXGA PANEL DSI Video Mode panel
 
 config DRM_PANEL_EBBG_FT8719
 	tristate "EBBG FT8719 panel driver"
