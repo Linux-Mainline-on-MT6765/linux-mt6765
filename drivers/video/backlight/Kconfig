@@ -358,7 +358,8 @@ config BACKLIGHT_SGM37604A
 	help
 	  Say Y here to enable the SGM37604A I2C backlight driver.  The
 	  SGM37604A drives up to four white LED strings and exposes a
-	  12-bit brightness control.
+	  12-bit brightness control.  It registers a standard backlight
+	  device for the panel.
 
 config BACKLIGHT_SAHARA
 	tristate "Tabletkiosk Sahara Touch-iT Backlight Driver"
