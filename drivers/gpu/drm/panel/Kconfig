@@ -531,6 +531,7 @@ config DRM_PANEL_LENOVO_TB_X606F_FT8201
 	  Say Y here if you want to enable support for the FT8201
 	  1200x1920 video-mode panel fitted to the Lenovo Tab M10
 	  FHD Plus (TB-X606F).  The panel bias rails are firmware-owned.
+	  The driver configures the panel over MIPI DSI.
 
 config DRM_PANEL_LINCOLNTECH_LCD197
 	tristate "Lincoln Technologies lcd197 panel"
