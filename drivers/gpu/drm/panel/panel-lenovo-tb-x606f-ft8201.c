@@ -39,12 +39,12 @@ static int lenovo_tb_x606f_panel_reset(struct lenovo_tb_x606f_panel *ctx)
 	ret = gpiod_direction_output(ctx->reset_gpio, 0);
 	if (ret)
 		return ret;
-	msleep(5);
+	usleep_range(5000, 7000);
 
 	ret = gpiod_direction_output(ctx->reset_gpio, 1);
 	if (ret)
 		return ret;
-	msleep(5);
+	usleep_range(5000, 7000);
 
 	ret = gpiod_direction_output(ctx->reset_gpio, 0);
 	if (ret)
@@ -80,7 +80,7 @@ static int lenovo_tb_x606f_panel_on(struct lenovo_tb_x606f_panel *ctx)
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xa0, 0x00, 0x00, 0x34);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x50, 0x5a, 0x23);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x90, 0x00, 0x00, 0x00,
-				      0x00, 0x2c, 0x01);
+				     0x00, 0x2c, 0x01);
 
 	if (dsi_ctx.accum_err)
 		return dsi_ctx.accum_err;
