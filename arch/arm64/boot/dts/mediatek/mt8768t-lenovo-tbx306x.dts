@@ -26,7 +26,7 @@ aliases {
 };
 
 chosen {
-	bootargs = "maxcpus=3 earlycon=mtk8250,0x11002000 console=ttyS0,921600n1 console=tty0 console=ttyGS0 clk_ignore_unused regulator_ignore_unused loglevel=8 fw_devlink=permissive";
+	bootargs = "maxcpus=8 earlycon=mtk8250,0x11002000 console=ttyS0,921600n1 console=tty0 console=ttyGS0 clk_ignore_unused regulator_ignore_unused loglevel=8 fw_devlink=permissive";
 	#address-cells = <2>;
 	#size-cells = <2>;
 	ranges;
