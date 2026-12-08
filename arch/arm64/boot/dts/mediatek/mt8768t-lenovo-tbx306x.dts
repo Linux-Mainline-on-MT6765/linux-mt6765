@@ -431,7 +431,7 @@ pmic@34 {
 };
 
 &mmc0 {
-	status = "disabled";
+	status = "okay";
 
 	pinctrl-names = "default", "state_uhs";
 	pinctrl-0 = <&mmc0_pins_default>;
