@@ -108,6 +108,28 @@ reserved-memory {
 	};
 };
 
+// Regulators for the fucking OCP2131
+// I hate this chip
+lcd_avdd: regulator-lcd-avdd {
+        compatible = "regulator-fixed";
+        regulator-name = "lcd-avdd";
+        regulator-min-microvolt = <5500000>;
+        regulator-max-microvolt = <5500000>;
+        gpio = <&pio 167 GPIO_ACTIVE_HIGH>;
+        enable-active-high;
+        regulator-boot-on;
+};
+
+lcd_avee: regulator-lcd-avee {
+        compatible = "regulator-fixed";
+        regulator-name = "lcd-avee";
+        regulator-min-microvolt = <5500000>;
+        regulator-max-microvolt = <5500000>;
+        gpio = <&pio 168 GPIO_ACTIVE_HIGH>;
+        enable-active-high;
+        regulator-boot-on;
+};
+
 };
 
 &cpu0 {
@@ -134,7 +156,6 @@ proc-supply = <&mt6357_vproc_reg>;
 sram-supply = <&mt6357_vsram_proc_reg>;
 };
 
-/*
 &cpu4 {
 clock-frequency = <1500000000>;
 proc-supply = <&mt6357_vproc_reg>;
@@ -158,7 +179,6 @@ clock-frequency = <1500000000>;
 proc-supply = <&mt6357_vproc_reg>;
 sram-supply = <&mt6357_vsram_proc_reg>;
 };
-*/
 
 &i2c5 {
 status = "okay";
@@ -267,69 +287,6 @@ pmic@34 {
 		};
 	};
 };
-};
-/*
-&i2c6 {
-status = "okay";
-pinctrl-names = "default";
-pinctrl-0 = <&i2c6_pins>;
-clock-frequency = <100000>;
-#address-cells = <1>;
-#size-cells = <0>;
-vcc-supply = <&mt6357_vio18_reg>;
-
-lcd_bias: regulator@3e {
-	compatible = "ti,tps65132";
-	reg = <0x3e>;
-
-	outp: outp {
-		regulator-name = "lcd_vadd";
-		regulator-min-microvolt = <4000000>;
-		regulator-max-microvolt = <6000000>;
-		enable-gpios = <&pio 167 GPIO_ACTIVE_HIGH>;
-		regulator-active-discharge = <1>;
-		vin-supply = <&mt6357_vio18_reg>;
-		regulator-boot-on;
-		regulator-always-on;
-	};
-
-	outn: outn {
-		regulator-name = "lcd_vsub";
-		regulator-min-microvolt = <(-6000000)>;
-		regulator-max-microvolt = <(-4000000)>;
-		enable-gpios = <&pio 168 GPIO_ACTIVE_HIGH>;
-		regulator-active-discharge = <1>;
-		vin-supply = <&mt6357_vio18_reg>;
-		regulator-boot-on;
-		regulator-always-on;
-	};
-};
-};
-*/
-
-&i2c6 {
-	status = "okay";
-
-	bias_lcd: regulator@3e {
-		compatible = "ti,tps65132";
-		reg = <0x3e>;
-		status = "okay";
-
-		enp-gpios = <&pio 167 GPIO_ACTIVE_HIGH>;
-		enn-gpios = <&pio 168 GPIO_ACTIVE_HIGH>;
-
-		reg_lcd_pos: outp {
-			regulator-name = "LCD_AVDD";
-			regulator-min-microvolt = <4000000>;
-			regulator-max-microvolt = <6000000>;
-		};
-
-		reg_lcd_neg: outn {
-			regulator-name = "LCD_AVEE";
-			regulator-min-microvolt = <(-6000000)>;
-			regulator-max-microvolt = <(-4000000)>;
-		};
-	};
 };
 
 &mt6357_pmic {
@@ -471,16 +428,6 @@ lcd_bias: regulator@3e {
 			output-high;
 		};
 	};
-	/*
-	i2c6_pins: i2c6-pins {
-		pins-bus {
-			pinmux = <PINMUX_GPIO161__FUNC_SCL6>,
-				 <PINMUX_GPIO162__FUNC_SDA6>;
-			input-enable;
-			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
-		};
-	};
-	*/
 };
 
 &mmc0 {
@@ -564,10 +511,10 @@ lcd_bias: regulator@3e {
 	panel@0 {
 		compatible = "boe,tv101wxm-ll0";
 		reg = <0>;
-
-		vsp-supply = <&reg_lcd_pos>;
-		vsn-supply = <&reg_lcd_neg>;
-		reset-gpios = <&pio 45 GPIO_ACTIVE_LOW>;
+		avdd-supply = <&lcd_avdd>;
+		avee-supply = <&lcd_avee>;
+		pp1800-supply = <&mt6357_vio18_reg>;
+		enable-gpios = <&pio 45 GPIO_ACTIVE_LOW>;
 		backlight = <&mt6370_backlight>;
 
 		port {
