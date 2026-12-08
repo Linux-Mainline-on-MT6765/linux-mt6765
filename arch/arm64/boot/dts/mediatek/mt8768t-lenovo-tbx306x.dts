@@ -292,6 +292,7 @@ pmic@34 {
 };
 
 &mt6357_pmic {
+	status = "okay";
 	interrupt-controller;
 	interrupt-parent = <&pio>;
 	interrupts = <144 IRQ_TYPE_LEVEL_HIGH>;
