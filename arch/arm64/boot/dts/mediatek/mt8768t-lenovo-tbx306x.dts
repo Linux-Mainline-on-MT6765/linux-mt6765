@@ -291,6 +291,29 @@ pmic@34 {
 };
 };
 
+&i2c6 {
+	status = "okay";
+
+	lcd_bias: regulator@3e {
+		compatible = "ti,tps65132";
+		reg = <0x3e>;
+
+		lcd_avdd: outp {
+			regulator-name = "lcd-avdd";
+			regulator-min-microvolt = <5700000>;
+			regulator-max-microvolt = <5700000>;
+			enable-gpios = <&pio 167 GPIO_ACTIVE_HIGH>;
+		};
+
+		lcd_avee: outn {
+			regulator-name = "lcd-avee";
+			regulator-min-microvolt = <5700000>;
+			regulator-max-microvolt = <5700000>;
+			enable-gpios = <&pio 168 GPIO_ACTIVE_HIGH>;
+		};
+	};
+};
+
 &mt6357_pmic {
 	status = "okay";
 	interrupt-controller;
