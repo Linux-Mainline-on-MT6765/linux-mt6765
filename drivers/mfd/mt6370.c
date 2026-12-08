@@ -158,14 +158,22 @@ static int mt6370_check_vendor_info(struct device *dev, struct regmap *rmap,
 				    int *vid)
 {
 	unsigned int devinfo;
-	int ret;
+	int ret, retry = 5;
 
-	ret = regmap_read(rmap, MT6370_REG_DEV_INFO, &devinfo);
+	while (retry--) {
+		ret = regmap_read(rmap, MT6370_REG_DEV_INFO, &devinfo);
+		if (!ret)
+			break;
+		usleep_range(5000, 10000);
+	}
 	if (ret)
 		return ret;
 
 	*vid = FIELD_GET(MT6370_VENID_MASK, devinfo);
 	switch (*vid) {
+	case 0x00:
+	case 0x01:
+	case 0x03:
 	case MT6370_VENID_RT5081:
 	case MT6370_VENID_RT5081A:
 	case MT6370_VENID_MT6370:
