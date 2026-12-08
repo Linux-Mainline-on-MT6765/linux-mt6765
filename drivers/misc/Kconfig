@@ -603,4 +603,4 @@ source "drivers/misc/rp1/Kconfig"
 source "drivers/misc/issei/Kconfig"
 endmenu
 
-source "drivers/misc/mediatek/connectivity/Kconfig"
+# source "drivers/misc/mediatek/connectivity/Kconfig"
