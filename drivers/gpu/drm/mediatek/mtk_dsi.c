@@ -646,22 +646,27 @@ static s32 mtk_dsi_wait_for_irq_done(struct mtk_dsi *dsi, u32 irq_flag,
 static irqreturn_t mtk_dsi_irq(int irq, void *dev_id)
 {
 	struct mtk_dsi *dsi = dev_id;
-	u32 status, tmp;
+	u32 status, tmp, raw_status;
 	u32 flag = LPRX_RD_RDY_INT_FLAG | CMD_DONE_INT_FLAG | VM_DONE_INT_FLAG;
+	int retry = 100;
 
-	status = readl(dsi->regs + DSI_INTSTA) & flag;
+	raw_status = readl(dsi->regs + DSI_INTSTA);
+	if (!raw_status)
+		return IRQ_NONE;
+
+	status = raw_status & flag;
 
 	if (status) {
 		do {
 			mtk_dsi_mask(dsi, DSI_RACK, RACK, RACK);
 			tmp = readl(dsi->regs + DSI_INTSTA);
-		} while (tmp & DSI_BUSY);
+		} while ((tmp & DSI_BUSY) && --retry > 0);
 
-		mtk_dsi_mask(dsi, DSI_INTSTA, status, 0);
 		mtk_dsi_irq_data_set(dsi, status);
 		wake_up(&dsi->irq_wait_queue);
 	}
 
+	mtk_dsi_mask(dsi, DSI_INTSTA, raw_status & ~DSI_BUSY, 0);
 	return IRQ_HANDLED;
 }
 
@@ -1124,12 +1129,19 @@ static ssize_t mtk_dsi_host_send_cmd(struct mtk_dsi *dsi,
 	mtk_dsi_wait_for_idle(dsi);
 	mtk_dsi_irq_data_clear(dsi, flag);
 	mtk_dsi_cmdq(dsi, msg);
+	mtk_dsi_set_interrupt_enable(dsi);
 	mtk_dsi_start(dsi);
 
-	if (!mtk_dsi_wait_for_irq_done(dsi, flag, 2000))
+	if (!mtk_dsi_wait_for_irq_done(dsi, flag, 50)) {
+		dev_err(dsi->dev, "cmd 0x%02x timeout: INTSTA=0x%08x MODE_CTRL=0x%08x\n",
+			msg->type,
+			readl(dsi->regs + DSI_INTSTA),
+			readl(dsi->regs + DSI_MODE_CTRL));
 		return -ETIME;
-	else
+	}
+	else {
 		return 0;
+	}
 }
 
 static ssize_t mtk_dsi_host_transfer(struct mipi_dsi_host *host,
@@ -1137,12 +1149,16 @@ static ssize_t mtk_dsi_host_transfer(struct mipi_dsi_host *host,
 {
 	struct mtk_dsi *dsi = host_to_dsi(host);
 	struct drm_device *drm = dsi->bridge.dev;
-	ssize_t recv_cnt;
+	ssize_t recv_cnt = 0;
 	u8 read_data[16];
 	void *src_addr;
 	u8 irq_flag = CMD_DONE_INT_FLAG;
 	u32 dsi_mode;
 	int ret, i;
+
+	ret = mtk_dsi_poweron(dsi);
+	if (ret < 0)
+		return ret;
 
 	dsi_mode = readl(dsi->regs + DSI_MODE_CTRL);
 	if (dsi_mode & MODE) {
@@ -1200,6 +1216,8 @@ restore_dsi_mode:
 		mtk_dsi_start(dsi);
 	}
 
+	mtk_dsi_poweroff(dsi);
+
 	return ret < 0 ? ret : recv_cnt;
 }
 
@@ -1252,21 +1270,21 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 
 	dsi->host.ops = &mtk_dsi_ops;
 	dsi->host.dev = dev;
+	dsi->dev = dev;
 
 	init_waitqueue_head(&dsi->irq_wait_queue);
 
 	platform_set_drvdata(pdev, dsi);
 
-	ret = mipi_dsi_host_register(&dsi->host);
-	if (ret < 0)
-		return dev_err_probe(dev, ret, "Failed to register DSI host\n");
-
 	ret = devm_request_irq(&pdev->dev, irq_num, mtk_dsi_irq,
 			       IRQF_TRIGGER_NONE, dev_name(&pdev->dev), dsi);
 	if (ret) {
-		mipi_dsi_host_unregister(&dsi->host);
 		return dev_err_probe(&pdev->dev, ret, "Failed to request DSI irq\n");
 	}
+
+	ret = mipi_dsi_host_register(&dsi->host);
+	if (ret < 0)
+		return dev_err_probe(dev, ret, "Failed to register DSI host\n");
 
 	dsi->bridge.of_node = dev->of_node;
 	dsi->bridge.type = DRM_MODE_CONNECTOR_DSI;

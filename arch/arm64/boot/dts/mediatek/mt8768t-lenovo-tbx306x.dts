@@ -183,8 +183,10 @@ sram-supply = <&mt6357_vsram_proc_reg>;
 &i2c5 {
 status = "okay";
 
-pinctrl-0 = <&i2c5_pins>;
-pinctrl-names = "default";
+clock-frequency = <400000>;
+
+// pinctrl-0 = <&i2c5_pins>;
+// pinctrl-names = "default";
 
 pmic@34 {
 	compatible = "mediatek,mt6370";
@@ -312,7 +314,7 @@ pmic@34 {
 			input-enable;
 		};
 	};
-
+/*
 	i2c5_pins: i2c5-pins {
 		pins-bus {
 			pinmux = <PINMUX_GPIO48__FUNC_SCL5>,
@@ -320,6 +322,7 @@ pmic@34 {
 			bias-disable;
 		};
 	};
+*/
 
 	mmc0_pins_default: mmc0-pins-default {
 		pins_cmd_dat {
@@ -514,7 +517,7 @@ pmic@34 {
 		avdd-supply = <&lcd_avdd>;
 		avee-supply = <&lcd_avee>;
 		pp1800-supply = <&mt6357_vio18_reg>;
-		enable-gpios = <&pio 45 GPIO_ACTIVE_LOW>;
+		enable-gpios = <&pio 45 GPIO_ACTIVE_HIGH>;
 		backlight = <&mt6370_backlight>;
 
 		port {
