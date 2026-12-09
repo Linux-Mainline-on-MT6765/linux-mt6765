@@ -1073,7 +1073,7 @@
 
 			interrupts = <GIC_SPI 218 IRQ_TYPE_LEVEL_LOW>;
 
-			clocks = <&mmsys CLK_MM_MDP_RDMA0>;
+			clocks = <&mmsys CLK_MM_DISP_RDMA0>;
 
 			power-domains = <&spm MT6765_POWER_DOMAIN_DISP>;
 

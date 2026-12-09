@@ -108,28 +108,37 @@ reserved-memory {
 	};
 };
 
-// Regulators for the fucking OCP2131
-// I hate this chip
-lcd_avdd: regulator-lcd-avdd {
-        compatible = "regulator-fixed";
-        regulator-name = "lcd-avdd";
-        regulator-min-microvolt = <5500000>;
-        regulator-max-microvolt = <5500000>;
-        gpio = <&pio 167 GPIO_ACTIVE_HIGH>;
-        enable-active-high;
-        regulator-boot-on;
-};
+i2c_lcd_bias_bus: i2c-gpio-6 {
+	compatible = "i2c-gpio";
+	sda-gpios = <&pio 162 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+	scl-gpios = <&pio 161 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c6_gpio_pins>;
+	i2c-gpio,delay-us = <5>;
+	#address-cells = <1>;
+	#size-cells = <0>;
 
-lcd_avee: regulator-lcd-avee {
-        compatible = "regulator-fixed";
-        regulator-name = "lcd-avee";
-        regulator-min-microvolt = <5500000>;
-        regulator-max-microvolt = <5500000>;
-        gpio = <&pio 168 GPIO_ACTIVE_HIGH>;
-        enable-active-high;
-        regulator-boot-on;
-};
+	lcd_bias: regulator@3e {
+		compatible = "ti,tps65132";
+		reg = <0x3e>;
 
+		lcd_avdd: outp {
+			regulator-name = "lcd-avdd";
+			regulator-min-microvolt = <5700000>;
+			regulator-max-microvolt = <5700000>;
+			enable-gpios = <&pio 167 GPIO_ACTIVE_HIGH>;
+			regulator-boot-on;
+		};
+
+		lcd_avee: outn {
+			regulator-name = "lcd-avee";
+			regulator-min-microvolt = <5700000>;
+			regulator-max-microvolt = <5700000>;
+			enable-gpios = <&pio 168 GPIO_ACTIVE_HIGH>;
+			regulator-boot-on;
+		};
+	};
+};
 };
 
 &cpu0 {
@@ -292,26 +301,7 @@ pmic@34 {
 };
 
 &i2c6 {
-	status = "okay";
-
-	lcd_bias: regulator@3e {
-		compatible = "ti,tps65132";
-		reg = <0x3e>;
-
-		lcd_avdd: outp {
-			regulator-name = "lcd-avdd";
-			regulator-min-microvolt = <5700000>;
-			regulator-max-microvolt = <5700000>;
-			enable-gpios = <&pio 167 GPIO_ACTIVE_HIGH>;
-		};
-
-		lcd_avee: outn {
-			regulator-name = "lcd-avee";
-			regulator-min-microvolt = <5700000>;
-			regulator-max-microvolt = <5700000>;
-			enable-gpios = <&pio 168 GPIO_ACTIVE_HIGH>;
-		};
-	};
+	status = "disabled";
 };
 
 &mt6357_pmic {
@@ -347,6 +337,14 @@ pmic@34 {
 		};
 	};
 */
+
+	i2c6_gpio_pins: i2c6-gpio-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO162__FUNC_GPIO162>,
+				 <PINMUX_GPIO161__FUNC_GPIO161>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+	};
 
 	mmc0_pins_default: mmc0-pins-default {
 		pins_cmd_dat {

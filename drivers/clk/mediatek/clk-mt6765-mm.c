@@ -6,6 +6,8 @@
 
 #include <linux/clk-provider.h>
 #include <linux/platform_device.h>
+#include <linux/io.h>
+#include <linux/of_address.h>
 
 #include "clk-mtk.h"
 #include "clk-gate.h"
@@ -66,8 +68,28 @@ static const struct platform_device_id clk_mt6765_mm_id_table[] = {
 };
 MODULE_DEVICE_TABLE(platform, clk_mt6765_mm_id_table);
 
+static int clk_mt6765_mm_probe(struct platform_device *pdev)
+{
+	struct device_node *node = pdev->dev.parent ?
+		pdev->dev.parent->of_node : pdev->dev.of_node;
+	void __iomem *base;
+	int ret;
+
+	ret = mtk_clk_pdev_probe(pdev);
+	if (ret)
+		return ret;
+
+	base = of_iomap(node, 0);
+	if (base) {
+		writel(0x0003ffff, base + 0x118);
+		iounmap(base);
+	}
+
+	return 0;
+}
+
 static struct platform_driver clk_mt6765_mm_drv = {
-	.probe = mtk_clk_pdev_probe,
+	.probe = clk_mt6765_mm_probe,
 	.remove = mtk_clk_pdev_remove,
 	.driver = {
 		.name = "clk-mt6765-mm",
