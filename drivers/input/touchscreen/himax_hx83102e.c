@@ -39,8 +39,6 @@
 
 #define HIMAX_REG_ADDR_ICID			0x900000d0
 
-#define HX83100A_REG_FW_EVENT_STACK		0x90060000
-
 #define HIMAX_INVALID_COORD		0xffff
 
 struct himax_event_point {
@@ -266,8 +264,6 @@ static void himax_process_event(struct himax_ts_data *ts,
 	input_sync(ts->input_dev);
 }
 
-static const struct himax_chip hx83102e_chip;
-
 static bool himax_verify_checksum(struct himax_ts_data *ts,
 				  const struct himax_event *event)
 {
@@ -284,9 +280,6 @@ static bool himax_verify_checksum(struct himax_ts_data *ts,
 
 	if (all_zero)
 		return false;
-
-	if (ts->chip == &hx83102e_chip)
-		return true;
 
 	if ((checksum & 0x00ff) != 0) {
 		dev_dbg(&ts->client->dev, "Wrong event checksum: %04x\n",
@@ -472,7 +465,7 @@ static struct i2c_driver himax_ts_driver = {
 	.probe = himax_probe,
 	.id_table = himax_ts_id,
 	.driver = {
-		.name = "Himax-hx83112b-TS",
+		.name = "Himax-hx83102e-TS",
 		.of_match_table = of_match_ptr(himax_of_match),
 		.pm = pm_sleep_ptr(&himax_pm_ops),
 	},
