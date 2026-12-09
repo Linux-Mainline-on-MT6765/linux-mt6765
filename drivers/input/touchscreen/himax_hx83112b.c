@@ -61,6 +61,7 @@ static_assert(sizeof(struct himax_event) == 56);
 struct himax_ts_data;
 struct himax_chip {
 	u32 id;
+	u32 id_mask;
 	int (*check_id)(struct himax_ts_data *ts);
 	int (*read_events)(struct himax_ts_data *ts, struct himax_event *event,
 			   size_t length);
@@ -98,6 +99,17 @@ static int himax_bus_enable_burst(struct himax_ts_data *ts)
 	return 0;
 }
 
+static int himax_bus_disable_burst(struct himax_ts_data *ts)
+{
+	int error;
+
+	error = regmap_write(ts->regmap, HIMAX_AHB_ADDR_CONTI, 0x00);
+	if (error)
+		return error;
+
+	return regmap_write(ts->regmap, HIMAX_AHB_ADDR_INCR4, 0x00);
+}
+
 static int himax_bus_read(struct himax_ts_data *ts, u32 address, void *dst,
 			  size_t length)
 {
@@ -118,16 +130,16 @@ static int himax_bus_read(struct himax_ts_data *ts, u32 address, void *dst,
 	if (error)
 		return error;
 
-	if (length > 4)
+	if (length > 4) {
 		error = regmap_noinc_read(ts->regmap, HIMAX_AHB_ADDR_RDATA_BYTE_0,
 					  dst, length);
-	else
-		error = regmap_read(ts->regmap, HIMAX_AHB_ADDR_RDATA_BYTE_0,
-				    dst);
-	if (error)
-		return error;
+		if (error)
+			return error;
 
-	return 0;
+		return himax_bus_disable_burst(ts);
+	}
+
+	return regmap_read(ts->regmap, HIMAX_AHB_ADDR_RDATA_BYTE_0, dst);
 }
 
 static void himax_reset(struct himax_ts_data *ts)
@@ -139,7 +151,7 @@ static void himax_reset(struct himax_ts_data *ts)
 	gpiod_set_value_cansleep(ts->gpiod_rst, 0);
 
 	/*
-	 * The downstream driver doesn't contain this delay but is seems safer
+	 * The downstream driver doesn't contain this delay but it seems safer
 	 * to include it. The range is just a guess that seems to work well.
 	 */
 	usleep_range(1000, 1100);
@@ -162,6 +174,7 @@ static int himax_check_product_id(struct himax_ts_data *ts)
 {
 	int error;
 	u32 product_id;
+	u32 mask = ts->chip->id_mask ? ts->chip->id_mask : GENMASK(31, 0);
 
 	error = himax_read_product_id(ts, &product_id);
 	if (error)
@@ -169,11 +182,10 @@ static int himax_check_product_id(struct himax_ts_data *ts)
 
 	dev_dbg(&ts->client->dev, "Product id: %x\n", product_id);
 
-	if (product_id == ts->chip->id)
+	if ((product_id & mask) == (ts->chip->id & mask))
 		return 0;
 
-	dev_err(&ts->client->dev, "Unknown product id: %x\n",
-		product_id);
+	dev_err(&ts->client->dev, "Unknown product id: %x\n", product_id);
 	return -EINVAL;
 }
 
@@ -214,61 +226,69 @@ static int himax_input_register(struct himax_ts_data *ts)
 	return 0;
 }
 
-static u8 himax_event_get_num_points(const struct himax_event *event)
-{
-	if (event->num_points == 0xff)
-		return 0;
-	else
-		return event->num_points & 0x0f;
-}
-
-static bool himax_process_event_point(struct himax_ts_data *ts,
+static void himax_process_event_point(struct himax_ts_data *ts,
 				      const struct himax_event *event,
-				      int point_index)
+				      int point_index, u16 max_x, u16 max_y)
 {
 	const struct himax_event_point *point = &event->points[point_index];
 	u16 x = be16_to_cpu(point->x);
 	u16 y = be16_to_cpu(point->y);
-	u8 w = event->majors[point_index];
+	u8 w = event->majors[point_index] ? event->majors[point_index] : 1;
 
 	if (x == HIMAX_INVALID_COORD || y == HIMAX_INVALID_COORD)
-		return false;
+		return;
+
+	if (x == 0 && y == 0)
+		return;
+
+	if ((max_x && x > max_x) || (max_y && y > max_y))
+		return;
 
 	input_mt_slot(ts->input_dev, point_index);
 	input_mt_report_slot_state(ts->input_dev, MT_TOOL_FINGER, true);
 	touchscreen_report_pos(ts->input_dev, &ts->props, x, y, true);
 	input_report_abs(ts->input_dev, ABS_MT_TOUCH_MAJOR, w);
 	input_report_abs(ts->input_dev, ABS_MT_WIDTH_MAJOR, w);
-	return true;
 }
 
 static void himax_process_event(struct himax_ts_data *ts,
 				const struct himax_event *event)
 {
+	u16 max_x = input_abs_get_max(ts->input_dev, ABS_MT_POSITION_X);
+	u16 max_y = input_abs_get_max(ts->input_dev, ABS_MT_POSITION_Y);
 	int i;
-	int num_points_left = himax_event_get_num_points(event);
 
-	for (i = 0; i < HIMAX_MAX_POINTS && num_points_left > 0; i++) {
-		if (himax_process_event_point(ts, event, i))
-			num_points_left--;
-	}
+	for (i = 0; i < HIMAX_MAX_POINTS; i++)
+		himax_process_event_point(ts, event, i, max_x, max_y);
 
 	input_mt_sync_frame(ts->input_dev);
 	input_sync(ts->input_dev);
 }
 
+static const struct himax_chip hx83102e_chip;
+
 static bool himax_verify_checksum(struct himax_ts_data *ts,
 				  const struct himax_event *event)
 {
-	u8 *data = (u8 *)event;
-	int i;
+	const u8 *data = (const u8 *)event;
+	bool all_zero = true;
 	u16 checksum = 0;
+	int i;
 
-	for (i = 0; i < sizeof(*event); i++)
+	for (i = 0; i < sizeof(*event); i++) {
+		if (data[i] != 0x00)
+			all_zero = false;
 		checksum += data[i];
+	}
+
+	if (all_zero)
+		return false;
+
+	if (ts->chip == &hx83102e_chip)
+		return true;
 
 	if ((checksum & 0x00ff) != 0) {
-		dev_err(&ts->client->dev, "Wrong event checksum: %04x\n",
+		dev_dbg(&ts->client->dev, "Wrong event checksum: %04x\n",
 			checksum);
 		return false;
 	}
@@ -287,7 +307,46 @@ static int hx83100a_read_events(struct himax_ts_data *ts,
 				struct himax_event *event, size_t length)
 {
 	return himax_bus_read(ts, HX83100A_REG_FW_EVENT_STACK, event, length);
-};
+}
+
+static int hx83102e_read_events(struct himax_ts_data *ts,
+				struct himax_event *event, size_t length)
+{
+	u8 ahb_dis[] = {
+		HIMAX_AHB_ADDR_ACCESS_DIRECTION,
+		HIMAX_AHB_CMD_ACCESS_DIRECTION_READ,
+	};
+	u8 reg = HIMAX_AHB_ADDR_EVENT_STACK;
+	struct i2c_msg msgs[] = {
+		{
+			.addr = ts->client->addr,
+			.flags = 0,
+			.len = sizeof(reg),
+			.buf = &reg,
+		},
+		{
+			.addr = ts->client->addr,
+			.flags = I2C_M_RD,
+			.len = length,
+			.buf = (u8 *)event,
+		},
+	};
+	int ret;
+
+	ret = i2c_master_send(ts->client, ahb_dis, sizeof(ahb_dis));
+	if (ret < 0)
+		return ret;
+	if (ret != sizeof(ahb_dis))
+		return -EIO;
+
+	ret = i2c_transfer(ts->client->adapter, msgs, ARRAY_SIZE(msgs));
+	if (ret < 0)
+		return ret;
+	if (ret != ARRAY_SIZE(msgs))
+		return -EIO;
+
+	return 0;
+}
 
 static int himax_handle_input(struct himax_ts_data *ts)
 {
@@ -364,6 +423,10 @@ static int himax_probe(struct i2c_client *client)
 			return error;
 	}
 
+	error = himax_bus_disable_burst(ts);
+	if (error)
+		return error;
+
 	error = himax_input_register(ts);
 	if (error)
 		return error;
@@ -405,9 +468,17 @@ static const struct himax_chip hx83112b_chip = {
 	.read_events = himax_read_events,
 };
 
+static const struct himax_chip hx83102e_chip = {
+	.id = 0x00102e,
+	.id_mask = 0x00ffff,
+	.check_id = himax_check_product_id,
+	.read_events = hx83102e_read_events,
+};
+
 static const struct i2c_device_id himax_ts_id[] = {
 	{ .name = "hx83100a", .driver_data = (kernel_ulong_t)&hx83100a_chip },
 	{ .name = "hx83112b", .driver_data = (kernel_ulong_t)&hx83112b_chip },
+	{ .name = "hx83102e", .driver_data = (kernel_ulong_t)&hx83102e_chip },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(i2c, himax_ts_id);
@@ -416,6 +487,7 @@ MODULE_DEVICE_TABLE(i2c, himax_ts_id);
 static const struct of_device_id himax_of_match[] = {
 	{ .compatible = "himax,hx83100a", .data = &hx83100a_chip },
 	{ .compatible = "himax,hx83112b", .data = &hx83112b_chip },
+	{ .compatible = "himax,hx83102e", .data = &hx83102e_chip },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, himax_of_match);
