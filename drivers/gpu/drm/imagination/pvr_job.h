@@ -7,6 +7,7 @@
 #include <uapi/drm/pvr_drm.h>
 
 #include <linux/kref.h>
+#include <linux/ktime.h>
 #include <linux/types.h>
 
 #include <drm/drm_gem.h>
@@ -94,6 +95,13 @@ struct pvr_job {
 	 * devfreq counters. Protected by &pvr_devfreq.lock.
 	 */
 	bool devfreq_busy;
+
+	/**
+	 * @start_time: Time at which the job started executing on the GPU, or
+	 * zero if it has not started yet. Cleared once the execution time has
+	 * been accounted in the owning file's statistics.
+	 */
+	ktime_t start_time;
 };
 
 /**
@@ -116,6 +124,8 @@ pvr_job_get(struct pvr_job *job)
 }
 
 void pvr_job_put(struct pvr_job *job);
+
+void pvr_job_account_engine_time(struct pvr_job *job);
 
 /**
  * pvr_job_release_pm_ref() - Release the PM ref if the job acquired it.

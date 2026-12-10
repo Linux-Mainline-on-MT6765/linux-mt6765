@@ -508,6 +508,24 @@ pvr_gpuid_decode_string(const struct pvr_device *pvr_dev,
 }
 EXPORT_SYMBOL_IF_KUNIT(pvr_gpuid_decode_string);
 
+static void pvr_file_stats_release(struct kref *ref_count)
+{
+	struct pvr_file_stats *stats =
+		container_of(ref_count, struct pvr_file_stats, ref_count);
+
+	kfree(stats);
+}
+
+/**
+ * pvr_file_stats_put() - Release a reference on per-file statistics
+ * @stats: Statistics object.
+ */
+void pvr_file_stats_put(struct pvr_file_stats *stats)
+{
+	if (stats)
+		kref_put(&stats->ref_count, pvr_file_stats_release);
+}
+
 static bool pvr_exp_hw_support;
 module_param_named(exp_hw_support, pvr_exp_hw_support, bool, 0600);
 MODULE_PARM_DESC(exp_hw_support, "Bypass runtime checks for fully supported GPU cores. WARNING: enabling this option may result in a buggy, insecure, or otherwise unusable driver.");
@@ -531,8 +549,6 @@ pvr_gpu_support_level(const struct pvr_gpu_id *gpu_id)
 {
 	switch (pvr_gpu_id_to_packed_bvnc(gpu_id)) {
 	case PVR_PACKED_BVNC(22, 87, 104, 18):
-		return PVR_GPU_EXPERIMENTAL;
-
 	case PVR_PACKED_BVNC(33, 15, 11, 3):
 	case PVR_PACKED_BVNC(36, 52, 104, 182):
 	case PVR_PACKED_BVNC(36, 53, 104, 796):
