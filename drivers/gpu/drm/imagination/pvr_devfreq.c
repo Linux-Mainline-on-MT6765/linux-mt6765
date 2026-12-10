@@ -207,6 +207,40 @@ void pvr_devfreq_fini(struct pvr_device *pvr_dev)
 }
 
 /**
+ * pvr_devfreq_suspend() - Suspend device frequency scaling
+ * @pvr_dev: Target PowerVR device
+ *
+ * Stop devfreq polling before the GPU is suspended. This is a no-op on devices
+ * without DVFS support.
+ */
+void pvr_devfreq_suspend(struct pvr_device *pvr_dev)
+{
+	struct pvr_devfreq *devfreq = &pvr_dev->devfreq;
+
+	if (!devfreq->devfreq)
+		return;
+
+	devfreq_suspend_device(devfreq->devfreq);
+}
+
+/**
+ * pvr_devfreq_resume() - Resume device frequency scaling
+ * @pvr_dev: Target PowerVR device
+ *
+ * Restart devfreq polling after the GPU has been resumed. This is a no-op on
+ * devices without DVFS support.
+ */
+void pvr_devfreq_resume(struct pvr_device *pvr_dev)
+{
+	struct pvr_devfreq *devfreq = &pvr_dev->devfreq;
+
+	if (!devfreq->devfreq)
+		return;
+
+	devfreq_resume_device(devfreq->devfreq);
+}
+
+/**
  * pvr_devfreq_job_busy() - Record that a job started executing
  * @job: Job that was submitted to the firmware
  */
