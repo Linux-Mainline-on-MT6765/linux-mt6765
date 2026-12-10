@@ -88,6 +88,12 @@ struct pvr_job {
 	 * the job is done.
 	 */
 	bool has_pm_ref;
+
+	/**
+	 * @devfreq_busy: True if the job was accounted as busy in the device
+	 * devfreq counters. Protected by &pvr_devfreq.lock.
+	 */
+	bool devfreq_busy;
 };
 
 /**

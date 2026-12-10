@@ -8,6 +8,7 @@
 #include "pvr_cccb.h"
 #include "pvr_context.h"
 #include "pvr_device.h"
+#include "pvr_devfreq.h"
 #include "pvr_drv.h"
 #include "pvr_job.h"
 #include "pvr_queue.h"
@@ -781,6 +782,7 @@ static struct dma_fence *pvr_queue_run_job(struct drm_sched_job *sched_job)
 	}
 
 	/* Submit our job to the CCCB */
+	pvr_devfreq_job_busy(job);
 	pvr_queue_submit_job_to_cccb(job);
 
 	if (job->paired_job) {
@@ -983,6 +985,7 @@ pvr_queue_signal_done_fences(struct pvr_queue *queue)
 		if (!dma_fence_is_signaled(job->done_fence)) {
 			dma_fence_signal(job->done_fence);
 			pvr_job_release_pm_ref(job);
+			pvr_devfreq_job_idle(job);
 			atomic_dec(&queue->in_flight_job_count);
 		}
 	}
