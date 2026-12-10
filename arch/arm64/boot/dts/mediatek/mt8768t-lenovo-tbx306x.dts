@@ -262,6 +262,7 @@ sram-supply = <&mt6357_vsram_proc_reg>;
 &i2c0 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&i2c0_pins>;
+	clock-div = <1>;
 	clock-frequency = <400000>;
 	status = "okay";
 
@@ -273,6 +274,7 @@ sram-supply = <&mt6357_vsram_proc_reg>;
 		interrupt-parent = <&pio>;
 		interrupts = <10 IRQ_TYPE_LEVEL_LOW>;
 		reset-gpios = <&pio 172 GPIO_ACTIVE_LOW>;
+		panel = <&panel>;
 		touchscreen-size-x = <800>;
 		touchscreen-size-y = <1280>;
 	};
@@ -575,7 +577,7 @@ pmic@34 {
 		pins-irq {
 			pinmux = <PINMUX_GPIO10__FUNC_GPIO10>;
 			input-enable;
-			bias-pull-up;
+			bias-disable;
 		};
 
 		pins-rst {
@@ -664,7 +666,7 @@ pmic@34 {
 		};
 	};
 
-	panel@0 {
+	panel: panel@0 {
 		compatible = "boe,tv101wxm-ll0";
 		reg = <0>;
 		avdd-supply = <&lcd_avdd>;
