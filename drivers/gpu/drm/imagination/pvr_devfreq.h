@@ -55,6 +55,9 @@ struct pvr_devfreq {
 int pvr_devfreq_init(struct pvr_device *pvr_dev);
 void pvr_devfreq_fini(struct pvr_device *pvr_dev);
 
+void pvr_devfreq_suspend(struct pvr_device *pvr_dev);
+void pvr_devfreq_resume(struct pvr_device *pvr_dev);
+
 void pvr_devfreq_job_busy(struct pvr_job *job);
 void pvr_devfreq_job_idle(struct pvr_job *job);
 #else
@@ -64,6 +67,14 @@ static inline int pvr_devfreq_init(struct pvr_device *pvr_dev)
 }
 
 static inline void pvr_devfreq_fini(struct pvr_device *pvr_dev)
+{
+}
+
+static inline void pvr_devfreq_suspend(struct pvr_device *pvr_dev)
+{
+}
+
+static inline void pvr_devfreq_resume(struct pvr_device *pvr_dev)
 {
 }
 

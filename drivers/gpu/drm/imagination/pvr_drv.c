@@ -1533,8 +1533,45 @@ static const struct of_device_id dt_match[] = {
 };
 MODULE_DEVICE_TABLE(of, dt_match);
 
+static int pvr_pm_suspend(struct device *dev)
+{
+	struct platform_device *plat_dev = to_platform_device(dev);
+	struct drm_device *drm_dev = platform_get_drvdata(plat_dev);
+	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
+	int err;
+
+	pvr_devfreq_suspend(pvr_dev);
+
+	cancel_delayed_work_sync(&pvr_dev->idle_retry);
+
+	err = pm_runtime_force_suspend(dev);
+	if (err) {
+		pvr_devfreq_resume(pvr_dev);
+		return err;
+	}
+
+	return 0;
+}
+
+static int pvr_pm_resume(struct device *dev)
+{
+	struct platform_device *plat_dev = to_platform_device(dev);
+	struct drm_device *drm_dev = platform_get_drvdata(plat_dev);
+	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
+	int err;
+
+	err = pm_runtime_force_resume(dev);
+	if (err)
+		return err;
+
+	pvr_devfreq_resume(pvr_dev);
+
+	return 0;
+}
+
 static const struct dev_pm_ops pvr_pm_ops = {
 	RUNTIME_PM_OPS(pvr_power_device_suspend, pvr_power_device_resume, pvr_power_device_idle)
+	SYSTEM_SLEEP_PM_OPS(pvr_pm_suspend, pvr_pm_resume)
 };
 
 static struct platform_driver pvr_driver = {
