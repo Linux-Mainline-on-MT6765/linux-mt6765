@@ -1486,6 +1486,14 @@ static void pvr_remove(struct platform_device *plat_dev)
 	pvr_devfreq_fini(pvr_dev);
 
 	pm_runtime_suspend(drm_dev->dev);
+
+	/*
+	 * Stop the autosuspend retry before the firmware structures are torn
+	 * down: the worker dereferences fw_dev.fwif_sysdata through
+	 * pvr_power_is_idle().
+	 */
+	cancel_delayed_work_sync(&pvr_dev->idle_retry);
+
 	pvr_device_fini(pvr_dev);
 	drm_dev_unplug(drm_dev);
 	pvr_watchdog_fini(pvr_dev);
