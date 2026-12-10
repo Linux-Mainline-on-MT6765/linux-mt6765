@@ -233,6 +233,7 @@ hwrt_init_common_fw_structure(struct pvr_file *pvr_file,
 	struct drm_pvr_create_hwrt_geom_data_args *geom_data_args = &args->geom_data_args;
 	struct pvr_device *pvr_dev = pvr_file->pvr_dev;
 	struct pvr_rt_mtile_info info;
+	bool use_v2_layout = false;
 	int err;
 
 	err = PVR_FEATURE_VALUE(pvr_dev, tile_size_x, &info.tile_size_x);
@@ -247,18 +248,25 @@ hwrt_init_common_fw_structure(struct pvr_file *pvr_file,
 	info.num_tiles_y = DIV_ROUND_UP(args->height, info.tile_size_y);
 
 	if (PVR_HAS_FEATURE(pvr_dev, simple_parameter_format_version)) {
-		u32 parameter_format;
+		u32 parameter_format = 0;
 
 		err = PVR_FEATURE_VALUE(pvr_dev, simple_parameter_format_version,
 					&parameter_format);
 		if (WARN_ON(err))
 			return err;
 
-		WARN_ON(parameter_format != 2);
-
 		/*
-		 * Set up 16 macrotiles with a multiple of 2x2 tiles per macrotile, which is
-		 * aligned to a tile group.
+		 * Simple parameter format version 2 uses 2x2 tile groups per
+		 * macrotile. Older versions use the legacy 4x4 tile macrotile
+		 * layout.
+		 */
+		use_v2_layout = (parameter_format == 2);
+	}
+
+	if (use_v2_layout) {
+		/*
+		 * Set up 16 macrotiles with a multiple of 2x2 tiles per macrotile,
+		 * which is aligned to a tile group.
 		 */
 		info.mtile_x[0] = DIV_ROUND_UP(info.num_tiles_x, 8) * 2;
 		info.mtile_y[0] = DIV_ROUND_UP(info.num_tiles_y, 8) * 2;
