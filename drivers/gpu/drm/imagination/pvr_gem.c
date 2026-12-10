@@ -61,6 +61,17 @@ static int pvr_gem_mmap(struct drm_gem_object *gem_obj, struct vm_area_struct *v
 	return drm_gem_shmem_mmap(shmem_obj, vma);
 }
 
+static enum drm_gem_object_status
+pvr_gem_object_status(struct drm_gem_object *gem_obj)
+{
+	struct pvr_gem_object *pvr_obj = gem_to_pvr_gem(gem_obj);
+
+	if (drm_gem_is_imported(gem_obj) || pvr_obj->base.pages)
+		return DRM_GEM_OBJECT_RESIDENT;
+
+	return 0;
+}
+
 static const struct drm_gem_object_funcs pvr_gem_object_funcs = {
 	.free = pvr_gem_object_free,
 	.print_info = drm_gem_shmem_object_print_info,
@@ -71,6 +82,7 @@ static const struct drm_gem_object_funcs pvr_gem_object_funcs = {
 	.vmap = drm_gem_shmem_object_vmap,
 	.vunmap = drm_gem_shmem_object_vunmap,
 	.mmap = pvr_gem_mmap,
+	.status = pvr_gem_object_status,
 	.vm_ops = &drm_gem_shmem_vm_ops,
 };
 

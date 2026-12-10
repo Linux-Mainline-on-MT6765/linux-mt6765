@@ -25,7 +25,10 @@
 #include <drm/drm_file.h>
 #include <drm/drm_gem.h>
 #include <drm/drm_ioctl.h>
+#include <drm/drm_print.h>
 
+#include <linux/atomic.h>
+#include <linux/clk.h>
 #include <linux/err.h>
 #include <linux/export.h>
 #include <linux/fs.h>
@@ -47,6 +50,7 @@
  * * AXE-1-16M (33.15.11.3)
  * * BXM-4-64 MC1 (36.52.104.182)
  * * BXS-4-64 MC1 (36.53.104.796)
+ * * GE8320 (22.87.104.18)
  */
 
 /**
@@ -1321,6 +1325,14 @@ pvr_drm_driver_open(struct drm_device *drm_dev, struct drm_file *file)
 	if (!pvr_file)
 		return -ENOMEM;
 
+	pvr_file->stats = kzalloc_obj(*pvr_file->stats);
+	if (!pvr_file->stats) {
+		kfree(pvr_file);
+		return -ENOMEM;
+	}
+
+	kref_init(&pvr_file->stats->ref_count);
+
 	/*
 	 * Store reference to base DRM file private data for use by
 	 * from_pvr_file.
@@ -1373,17 +1385,59 @@ pvr_drm_driver_postclose(__always_unused struct drm_device *drm_dev,
 	pvr_destroy_hwrt_datasets_for_file(pvr_file);
 	pvr_destroy_vm_contexts_for_file(pvr_file);
 
+	pvr_file_stats_put(pvr_file->stats);
+
 	kfree(pvr_file);
 	file->driver_priv = NULL;
 }
 
-DEFINE_DRM_GEM_FOPS(pvr_drm_driver_fops);
+static const char *const pvr_engine_names[] = {
+	[DRM_PVR_JOB_TYPE_GEOMETRY] = "geometry",
+	[DRM_PVR_JOB_TYPE_FRAGMENT] = "fragment",
+	[DRM_PVR_JOB_TYPE_COMPUTE] = "compute",
+	[DRM_PVR_JOB_TYPE_TRANSFER_FRAG] = "transfer",
+};
+
+/**
+ * pvr_show_fdinfo() - Print powervr-specific fdinfo
+ * @p: Printer to output to.
+ * @file: DRM file to report on.
+ *
+ * Print the per-engine execution time accumulated for @file, the current GPU
+ * clock frequency and the standard DRM memory statistics.
+ */
+static void
+pvr_show_fdinfo(struct drm_printer *p, struct drm_file *file)
+{
+	struct pvr_file *pvr_file = to_pvr_file(file);
+	struct pvr_device *pvr_dev = pvr_file->pvr_dev;
+	unsigned long freq;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(pvr_engine_names); i++) {
+		drm_printf(p, "drm-engine-%s:\t%llu ns\n", pvr_engine_names[i],
+			   (u64)atomic64_read(&pvr_file->stats->engine_ns[i]));
+	}
+
+	freq = clk_get_rate(pvr_dev->core_clk);
+	if (freq)
+		drm_printf(p, "drm-curfreq-core:\t%lu Hz\n", freq);
+
+	drm_show_memory_stats(p, file);
+}
+
+static const struct file_operations pvr_drm_driver_fops = {
+	.owner = THIS_MODULE,
+	DRM_GEM_FOPS,
+	.show_fdinfo = drm_show_fdinfo,
+};
 
 static struct drm_driver pvr_drm_driver = {
 	.driver_features = DRIVER_GEM | DRIVER_RENDER |
 			   DRIVER_SYNCOBJ | DRIVER_SYNCOBJ_TIMELINE,
 	.open = pvr_drm_driver_open,
 	.postclose = pvr_drm_driver_postclose,
+	.show_fdinfo = pvr_show_fdinfo,
 	.ioctls = pvr_drm_driver_ioctls,
 	.num_ioctls = ARRAY_SIZE(pvr_drm_driver_ioctls),
 	.fops = &pvr_drm_driver_fops,
