@@ -445,7 +445,8 @@ pvr_power_idle_retry_worker(struct work_struct *work)
 		container_of(work, struct pvr_device, idle_retry.work);
 	struct device *dev = from_pvr_device(pvr_dev)->dev;
 
-	if (pvr_dev->lost || !pm_runtime_active(dev))
+	if (pvr_dev->lost || !pm_runtime_active(dev) ||
+	    !READ_ONCE(pvr_dev->fw_dev.initialised))
 		return;
 
 	if (!pvr_power_is_idle(pvr_dev)) {
