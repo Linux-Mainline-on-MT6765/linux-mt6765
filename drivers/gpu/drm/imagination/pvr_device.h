@@ -6,6 +6,7 @@
 
 #include "pvr_ccb.h"
 #include "pvr_device_info.h"
+#include "pvr_devfreq.h"
 #include "pvr_fw.h"
 #include "pvr_rogue_fwif_stream.h"
 #include "pvr_stream.h"
@@ -176,6 +177,9 @@ struct pvr_device {
 	/** @irq: IRQ number. */
 	int irq;
 
+	/** @devfreq: Device frequency scaling data. */
+	struct pvr_devfreq devfreq;
+
 	/** @fwccb: Firmware CCB. */
 	struct pvr_ccb fwccb;
 
@@ -257,6 +261,17 @@ struct pvr_device {
 		 */
 		u32 kccb_stall_count;
 	} watchdog;
+
+	/**
+	 * @idle_retry: Delayed work retrying runtime autosuspend.
+	 *
+	 * The firmware can take a short while to report that it is idle. When
+	 * the runtime idle callback runs before that happens, the runtime PM
+	 * core does not retry autosuspend because the usage counter is zero.
+	 * This work retries until the firmware is idle, at which point it
+	 * requests an autosuspend.
+	 */
+	struct delayed_work idle_retry;
 
 	/**
 	 * @kccb: Circular buffer for communications with firmware.

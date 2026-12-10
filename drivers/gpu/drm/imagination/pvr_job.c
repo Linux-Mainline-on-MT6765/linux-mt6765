@@ -3,6 +3,7 @@
 
 #include "pvr_context.h"
 #include "pvr_device.h"
+#include "pvr_devfreq.h"
 #include "pvr_drv.h"
 #include "pvr_gem.h"
 #include "pvr_hwrt.h"
@@ -34,6 +35,7 @@ static void pvr_job_release(struct kref *kref)
 
 	pvr_queue_job_cleanup(job);
 	pvr_job_release_pm_ref(job);
+	pvr_devfreq_job_idle(job);
 
 	kfree(job->cmd);
 	kfree(job);

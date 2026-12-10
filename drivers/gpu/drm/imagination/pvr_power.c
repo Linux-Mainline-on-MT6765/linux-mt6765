@@ -29,6 +29,9 @@
 
 #define WATCHDOG_TIME_MS (500)
 
+/* Delay before retrying a runtime autosuspend request, in milliseconds. */
+#define POWER_IDLE_RETRY_MS (100)
+
 /**
  * pvr_device_lost() - Mark GPU device as lost
  * @pvr_dev: Target PowerVR device.
@@ -239,6 +242,8 @@ out_requeue:
 	}
 }
 
+static void pvr_power_idle_retry_worker(struct work_struct *work);
+
 /**
  * pvr_watchdog_init() - Initialise watchdog for device
  * @pvr_dev: Target PowerVR device.
@@ -251,6 +256,7 @@ int
 pvr_watchdog_init(struct pvr_device *pvr_dev)
 {
 	INIT_DELAYED_WORK(&pvr_dev->watchdog.work, pvr_watchdog_worker);
+	INIT_DELAYED_WORK(&pvr_dev->idle_retry, pvr_power_idle_retry_worker);
 
 	return 0;
 }
@@ -428,6 +434,30 @@ err_drm_dev_exit:
 	return err;
 }
 
+/**
+ * pvr_power_idle_retry_worker() - Retry runtime autosuspend when the FW is idle
+ * @work: Work item.
+ */
+static void
+pvr_power_idle_retry_worker(struct work_struct *work)
+{
+	struct pvr_device *pvr_dev =
+		container_of(work, struct pvr_device, idle_retry.work);
+	struct device *dev = from_pvr_device(pvr_dev)->dev;
+
+	if (pvr_dev->lost || !pm_runtime_active(dev))
+		return;
+
+	if (!pvr_power_is_idle(pvr_dev)) {
+		queue_delayed_work(pvr_dev->sched_wq, &pvr_dev->idle_retry,
+				   msecs_to_jiffies(POWER_IDLE_RETRY_MS));
+		return;
+	}
+
+	pm_runtime_mark_last_busy(dev);
+	pm_request_autosuspend(dev);
+}
+
 int
 pvr_power_device_idle(struct device *dev)
 {
@@ -435,7 +465,18 @@ pvr_power_device_idle(struct device *dev)
 	struct drm_device *drm_dev = platform_get_drvdata(plat_dev);
 	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
 
-	return pvr_power_is_idle(pvr_dev) ? 0 : -EBUSY;
+	if (pvr_power_is_idle(pvr_dev))
+		return 0;
+
+	/*
+	 * The firmware may still be finishing its power-down sequence. The
+	 * runtime PM core does not retry autosuspend after we report a busy
+	 * device, so make sure a retry is scheduled.
+	 */
+	queue_delayed_work(pvr_dev->sched_wq, &pvr_dev->idle_retry,
+			   msecs_to_jiffies(POWER_IDLE_RETRY_MS));
+
+	return -EBUSY;
 }
 
 static int
@@ -616,6 +657,7 @@ err_up_write:
 void
 pvr_watchdog_fini(struct pvr_device *pvr_dev)
 {
+	cancel_delayed_work_sync(&pvr_dev->idle_retry);
 	cancel_delayed_work_sync(&pvr_dev->watchdog.work);
 }
 
