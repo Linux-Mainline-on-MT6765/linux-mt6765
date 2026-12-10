@@ -34,6 +34,7 @@ chosen {
 	framebuffer0: framebuffer@7ee50000 {
 		compatible = "simple-framebuffer";
 		memory-region = <&framebuffer>;
+		power-domains = <&spm MT6765_POWER_DOMAIN_DISP>;
 		width = <800>;
 		height = <1280>;
 		stride = <(800 * 4)>;
@@ -64,7 +65,6 @@ reserved-memory {
 
 	pstore: memory@47c90000 {
 		reg = <0x00 0x47c90000 0x00 0xe0000>;
-		stdout-path = "serial0:921600n8";
 		no-map;
 	};
 
@@ -90,6 +90,16 @@ reserved-memory {
 
 	atf_log_reserved: memory@bfe00000 {
 		reg = <0x00 0xbfe00000 0x00 0x40000>;
+		no-map;
+	};
+
+	tee_log_reserved: memory@bfc00000 {
+		reg = <0x00 0xbfc00000 0x00 0x20000>;
+		no-map;
+	};
+
+	atf_ramdump_reserved: memory@bff70000 {
+		reg = <0x00 0xbff70000 0x00 0x80000>;
 		no-map;
 	};
 
@@ -141,122 +151,36 @@ i2c_lcd_bias_bus: i2c-gpio-6 {
 };
 };
 
-/ {
-	cluster0_opp: opp-table-cluster0 {
-		compatible = "operating-points-v2";
-		opp-shared;
-
-		opp-800000000 {
-			opp-hz = /bits/ 64 <800000000>;
-			opp-microvolt = <850000>;
-		};
-		opp-1200000000 {
-			opp-hz = /bits/ 64 <1200000000>;
-			opp-microvolt = <950000>;
-		};
-		opp-1600000000 {
-			opp-hz = /bits/ 64 <1600000000>;
-			opp-microvolt = <1050000>;
-		};
-		opp-2000000000 {
-			opp-hz = /bits/ 64 <2000000000>;
-			opp-microvolt = <1150000>;
-		};
-	};
-
-	cluster1_opp: opp-table-cluster1 {
-		compatible = "operating-points-v2";
-		opp-shared;
-
-		opp-600000000 {
-			opp-hz = /bits/ 64 <600000000>;
-			opp-microvolt = <850000>;
-		};
-		opp-1000000000 {
-			opp-hz = /bits/ 64 <1000000000>;
-			opp-microvolt = <950000>;
-		};
-		opp-1250000000 {
-			opp-hz = /bits/ 64 <1250000000>;
-			opp-microvolt = <1050000>;
-		};
-		opp-1500000000 {
-			opp-hz = /bits/ 64 <1500000000>;
-			opp-microvolt = <1150000>;
-		};
-	};
-};
-
 &cpu0 {
-clock-frequency = <2000000000>;
-clocks = <&apmixed CLK_APMIXED_ARMPLL_L>, <&topckgen CLK_TOP_UNIVPLL_D2>;
-clock-names = "cpu", "intermediate";
-operating-points-v2 = <&cluster0_opp>;
-proc-supply = <&mt6357_vproc_reg>;
-sram-supply = <&mt6357_vsram_proc_reg>;
+	clock-frequency = <2301000000>;
 };
 
 &cpu1 {
-clock-frequency = <2000000000>;
-clocks = <&apmixed CLK_APMIXED_ARMPLL_L>, <&topckgen CLK_TOP_UNIVPLL_D2>;
-clock-names = "cpu", "intermediate";
-operating-points-v2 = <&cluster0_opp>;
-proc-supply = <&mt6357_vproc_reg>;
-sram-supply = <&mt6357_vsram_proc_reg>;
+	clock-frequency = <2301000000>;
 };
 
 &cpu2 {
-clock-frequency = <2000000000>;
-clocks = <&apmixed CLK_APMIXED_ARMPLL_L>, <&topckgen CLK_TOP_UNIVPLL_D2>;
-clock-names = "cpu", "intermediate";
-operating-points-v2 = <&cluster0_opp>;
-proc-supply = <&mt6357_vproc_reg>;
-sram-supply = <&mt6357_vsram_proc_reg>;
+	clock-frequency = <2301000000>;
 };
 
 &cpu3 {
-clock-frequency = <2000000000>;
-clocks = <&apmixed CLK_APMIXED_ARMPLL_L>, <&topckgen CLK_TOP_UNIVPLL_D2>;
-clock-names = "cpu", "intermediate";
-operating-points-v2 = <&cluster0_opp>;
-proc-supply = <&mt6357_vproc_reg>;
-sram-supply = <&mt6357_vsram_proc_reg>;
+	clock-frequency = <2301000000>;
 };
 
 &cpu4 {
-clock-frequency = <1500000000>;
-clocks = <&apmixed CLK_APMIXED_ARMPLL>, <&topckgen CLK_TOP_UNIVPLL_D2>;
-clock-names = "cpu", "intermediate";
-operating-points-v2 = <&cluster1_opp>;
-proc-supply = <&mt6357_vproc_reg>;
-sram-supply = <&mt6357_vsram_proc_reg>;
+	clock-frequency = <1800000000>;
 };
 
 &cpu5 {
-clock-frequency = <1500000000>;
-clocks = <&apmixed CLK_APMIXED_ARMPLL>, <&topckgen CLK_TOP_UNIVPLL_D2>;
-clock-names = "cpu", "intermediate";
-operating-points-v2 = <&cluster1_opp>;
-proc-supply = <&mt6357_vproc_reg>;
-sram-supply = <&mt6357_vsram_proc_reg>;
+	clock-frequency = <1800000000>;
 };
 
 &cpu6 {
-clock-frequency = <1500000000>;
-clocks = <&apmixed CLK_APMIXED_ARMPLL>, <&topckgen CLK_TOP_UNIVPLL_D2>;
-clock-names = "cpu", "intermediate";
-operating-points-v2 = <&cluster1_opp>;
-proc-supply = <&mt6357_vproc_reg>;
-sram-supply = <&mt6357_vsram_proc_reg>;
+	clock-frequency = <1800000000>;
 };
 
 &cpu7 {
-clock-frequency = <1500000000>;
-clocks = <&apmixed CLK_APMIXED_ARMPLL>, <&topckgen CLK_TOP_UNIVPLL_D2>;
-clock-names = "cpu", "intermediate";
-operating-points-v2 = <&cluster1_opp>;
-proc-supply = <&mt6357_vproc_reg>;
-sram-supply = <&mt6357_vsram_proc_reg>;
+	clock-frequency = <1800000000>;
 };
 
 &i2c0 {
@@ -405,26 +329,6 @@ pmic@34 {
 
 &mt6357_vdram_reg {
 	regulator-always-on;
-};
-
-&mt6357_vproc_reg {
-	regulator-min-microvolt = <1050000>;
-	regulator-max-microvolt = <1150000>;
-};
-
-&mt6357_vsram_proc_reg {
-	regulator-min-microvolt = <1150000>;
-	regulator-max-microvolt = <1250000>;
-};
-
-&mt6357_vcore_reg {
-	regulator-min-microvolt = <1000000>;
-	regulator-max-microvolt = <1050000>;
-};
-
-&mt6357_vsram_others_reg {
-	regulator-min-microvolt = <1050000>;
-	regulator-max-microvolt = <1150000>;
 };
 
 &pwrap {
