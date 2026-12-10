@@ -5,7 +5,6 @@ powervr-y := \
 	pvr_ccb.o \
 	pvr_cccb.o \
 	pvr_context.o \
-	pvr_devfreq.o \
 	pvr_device.o \
 	pvr_device_info.o \
 	pvr_drv.o \
@@ -29,6 +28,9 @@ powervr-y := \
 	pvr_sync.o \
 	pvr_vm.o \
 	pvr_vm_mips.o
+
+powervr-$(CONFIG_PM_DEVFREQ) += \
+	pvr_devfreq.o
 
 powervr-$(CONFIG_DEBUG_FS) += \
 	pvr_debugfs.o
