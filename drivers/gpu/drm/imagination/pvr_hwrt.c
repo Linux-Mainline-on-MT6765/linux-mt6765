@@ -256,9 +256,9 @@ hwrt_init_common_fw_structure(struct pvr_file *pvr_file,
 			return err;
 
 		/*
-		 * Simple parameter format version 2 uses 2x2 tile groups per
-		 * macrotile. Older versions use the legacy 4x4 tile macrotile
-		 * layout.
+		 * Simple parameter format version 2 uses 2x2 tile groups and a
+		 * 4x4 grid of macrotiles. Version 1 uses a single macrotile
+		 * spanning the whole render target.
 		 */
 		use_v2_layout = (parameter_format == 2);
 	}
@@ -276,6 +276,21 @@ hwrt_init_common_fw_structure(struct pvr_file *pvr_file,
 		info.mtile_y[2] = 0;
 		info.tile_max_x = round_up(info.num_tiles_x, 2) - 1;
 		info.tile_max_y = round_up(info.num_tiles_y, 2) - 1;
+	} else if (PVR_HAS_FEATURE(pvr_dev, simple_parameter_format_version)) {
+		/*
+		 * Version 1 of the simple parameter format uses a single
+		 * macrotile spanning the whole render target. This matches how
+		 * the userspace driver sizes its region header/tail pointer
+		 * arrays (one macrotile, one entry per tile).
+		 */
+		info.mtile_x[0] = info.num_tiles_x;
+		info.mtile_y[0] = info.num_tiles_y;
+		info.mtile_x[1] = 0;
+		info.mtile_y[1] = 0;
+		info.mtile_x[2] = 0;
+		info.mtile_y[2] = 0;
+		info.tile_max_x = info.num_tiles_x - 1;
+		info.tile_max_y = info.num_tiles_y - 1;
 	} else {
 		/* Set up 16 macrotiles with a multiple of 4x4 tiles per macrotile. */
 		info.mtile_x[0] = round_up(DIV_ROUND_UP(info.num_tiles_x, 4), 4);
