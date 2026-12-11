@@ -7,6 +7,7 @@
 
 #include <linux/bitfield.h>
 #include <linux/bits.h>
+#include <linux/delay.h>
 #include <linux/devm-helpers.h>
 #include <linux/gpio/consumer.h>
 #include <linux/iio/consumer.h>
@@ -22,6 +23,7 @@
 #include <linux/regulator/driver.h>
 #include <linux/workqueue.h>
 
+#define MT6370_REG_HIDDEN_PAS1		0x107
 #define MT6370_REG_CHG_CTRL1		0x111
 #define MT6370_REG_CHG_CTRL2		0x112
 #define MT6370_REG_CHG_CTRL3		0x113
@@ -34,15 +36,28 @@
 #define MT6370_REG_CHG_CTRL10		0x11A
 #define MT6370_REG_DEVICE_TYPE		0x122
 #define MT6370_REG_USB_STATUS1		0x127
+#define MT6370_REG_LG_CONTROL		0x133
+#define MT6370_REG_CHG_HIDDEN_CTRL6	0x135
 #define MT6370_REG_CHG_STAT		0x14A
+#define MT6370_REG_VDDA_SUPPLY		0x162
 #define MT6370_REG_FLED_EN		0x17E
+#define MT6370_REG_CHG_IRQ6		0x1C5
 #define MT6370_REG_CHG_STAT1		0X1D0
 #define MT6370_REG_OVPCTRL_STAT		0x1D8
 
 #define MT6370_VOBST_MASK		GENMASK(7, 2)
+#define MT6370_HZ_EN_MASK		BIT(2)
 #define MT6370_OTG_PIN_EN_MASK		BIT(1)
 #define MT6370_OPA_MODE_MASK		BIT(0)
+#define MT6370_CFO_EN_MASK		BIT(1)
+#define MT6370_CHG_EN_MASK		BIT(0)
 #define MT6370_OTG_OC_MASK		GENMASK(2, 0)
+#define MT6370_LBP_MASK			GENMASK(7, 5)
+#define MT6370_LBP_200MV_20MS		(BIT(7) | BIT(5))
+#define MT6370_LG_SLEW_OTG		0x7C
+#define MT6370_LG_SLEW_NORMAL		0x73
+#define MT6370_HIDDEN_CTRL6_OTG		0x00
+#define MT6370_HIDDEN_CTRL6_NORMAL	0x0F
 
 #define MT6370_MIVR_IBUS_TH_100_mA	100000
 #define MT6370_ADC_CHAN_IBUS		5
@@ -100,6 +115,7 @@ struct mt6370_priv {
 	int attach;
 	int psy_usb_type;
 	bool pwr_rdy;
+	bool otg_chg_was_en;
 };
 
 enum mt6370_usb_status {
@@ -638,10 +654,130 @@ static const struct power_supply_desc mt6370_chg_psy_desc = {
 		     BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN),
 };
 
+static int mt6370_chg_set_hidden_mode(struct mt6370_priv *priv, bool en)
+{
+	static const u8 passcodes[] = { 0x96, 0x69, 0xC3, 0x3C };
+
+	if (en)
+		return regmap_bulk_write(priv->regmap, MT6370_REG_HIDDEN_PAS1,
+					 passcodes, sizeof(passcodes));
+
+	return regmap_write(priv->regmap, MT6370_REG_HIDDEN_PAS1, 0x00);
+}
+
+static int mt6370_chg_otg_enable(struct regulator_dev *rdev)
+{
+	struct mt6370_priv *priv = rdev_get_drvdata(rdev);
+	unsigned int ctrl1, ctrl2, stat, irq6, boost_stat;
+	int ret;
+
+	ret = regmap_read(priv->regmap, MT6370_REG_CHG_CTRL2, &ctrl2);
+	if (ret)
+		return ret;
+
+	priv->otg_chg_was_en = !!(ctrl2 & MT6370_CHG_EN_MASK);
+
+	/* Ensure buck charging is off and converter switching (CFO) is enabled before boost */
+	ret = regmap_update_bits(priv->regmap, MT6370_REG_CHG_CTRL2,
+				 MT6370_CHG_EN_MASK | MT6370_CFO_EN_MASK,
+				 MT6370_CFO_EN_MASK);
+	if (ret)
+		return ret;
+
+	ret = regmap_clear_bits(priv->regmap, MT6370_REG_CHG_CTRL1, MT6370_HZ_EN_MASK);
+	if (ret)
+		goto err_restore_chg;
+
+	ret = mt6370_chg_set_hidden_mode(priv, true);
+	if (ret)
+		goto err_restore_chg;
+
+	/* Vendor OTG workaround: slow low-side MOSFET gate slew rate before enabling OPA_MODE */
+	ret = regmap_write(priv->regmap, MT6370_REG_LG_CONTROL, MT6370_LG_SLEW_OTG);
+	if (ret)
+		goto err_hidden;
+
+	ret = regmap_set_bits(priv->regmap, MT6370_REG_CHG_CTRL1, MT6370_OPA_MODE_MASK);
+	if (ret)
+		goto err_lg;
+
+	msleep(20);
+
+	ret = regmap_read(priv->regmap, MT6370_REG_CHG_CTRL1, &ctrl1);
+	if (ret || !(ctrl1 & MT6370_OPA_MODE_MASK)) {
+		dev_err(priv->dev, "Failed to enter OTG OPA_MODE (ret=%d, ctrl1=%#02x)\n",
+			ret, ctrl1);
+		ret = ret ? ret : -EIO;
+		goto err_opa;
+	}
+
+	ret = regmap_write(priv->regmap, MT6370_REG_CHG_HIDDEN_CTRL6,
+			   MT6370_HIDDEN_CTRL6_OTG);
+	if (ret)
+		goto err_opa;
+
+	mt6370_chg_set_hidden_mode(priv, false);
+
+	/* Stock waits 120 ms for OTG boost to stabilize before closing the external VBUS switch */
+	msleep(120);
+
+	if (!mt6370_chg_field_get(priv, F_BOOST_STAT, &boost_stat) && !boost_stat) {
+		regmap_read(priv->regmap, MT6370_REG_CHG_CTRL1, &ctrl1);
+		regmap_read(priv->regmap, MT6370_REG_CHG_CTRL2, &ctrl2);
+		regmap_read(priv->regmap, MT6370_REG_CHG_STAT, &stat);
+		regmap_read(priv->regmap, MT6370_REG_CHG_IRQ6, &irq6);
+		dev_warn(priv->dev,
+			 "OTG boost not active (ctrl1=%#02x ctrl2=%#02x stat=%#02x irq6=%#02x)\n",
+			 ctrl1, ctrl2, stat, irq6);
+	}
+
+	return 0;
+
+err_opa:
+	regmap_clear_bits(priv->regmap, MT6370_REG_CHG_CTRL1, MT6370_OPA_MODE_MASK);
+err_lg:
+	regmap_write(priv->regmap, MT6370_REG_LG_CONTROL, MT6370_LG_SLEW_NORMAL);
+err_hidden:
+	mt6370_chg_set_hidden_mode(priv, false);
+err_restore_chg:
+	if (priv->otg_chg_was_en) {
+		regmap_set_bits(priv->regmap, MT6370_REG_CHG_CTRL2, MT6370_CHG_EN_MASK);
+		priv->otg_chg_was_en = false;
+	}
+	return ret;
+}
+
+static int mt6370_chg_otg_disable(struct regulator_dev *rdev)
+{
+	struct mt6370_priv *priv = rdev_get_drvdata(rdev);
+	int ret;
+
+	ret = mt6370_chg_set_hidden_mode(priv, true);
+	if (!ret) {
+		regmap_write(priv->regmap, MT6370_REG_LG_CONTROL, MT6370_LG_SLEW_NORMAL);
+		ret = regmap_clear_bits(priv->regmap, MT6370_REG_CHG_CTRL1,
+					MT6370_OPA_MODE_MASK);
+		msleep(20);
+		regmap_write(priv->regmap, MT6370_REG_CHG_HIDDEN_CTRL6,
+			     MT6370_HIDDEN_CTRL6_NORMAL);
+		mt6370_chg_set_hidden_mode(priv, false);
+	} else {
+		ret = regmap_clear_bits(priv->regmap, MT6370_REG_CHG_CTRL1,
+					MT6370_OPA_MODE_MASK);
+	}
+
+	if (priv->otg_chg_was_en) {
+		regmap_set_bits(priv->regmap, MT6370_REG_CHG_CTRL2, MT6370_CHG_EN_MASK);
+		priv->otg_chg_was_en = false;
+	}
+
+	return ret;
+}
+
 static const struct regulator_ops mt6370_chg_otg_ops = {
 	.list_voltage = regulator_list_voltage_linear,
-	.enable = regulator_enable_regmap,
-	.disable = regulator_disable_regmap,
+	.enable = mt6370_chg_otg_enable,
+	.disable = mt6370_chg_otg_disable,
 	.is_enabled = regulator_is_enabled_regmap,
 	.set_voltage_sel = regulator_set_voltage_sel_regmap,
 	.get_voltage_sel = regulator_get_voltage_sel_regmap,
@@ -657,6 +793,7 @@ static const struct regulator_desc mt6370_chg_otg_rdesc = {
 	.of_match = "usb-otg-vbus-regulator",
 	.of_parse_cb = mt6370_chg_otg_of_parse_cb,
 	.name = "mt6370-usb-otg-vbus",
+	.supply_name = "vin",
 	.ops = &mt6370_chg_otg_ops,
 	.owner = THIS_MODULE,
 	.type = REGULATOR_VOLTAGE,
@@ -721,6 +858,14 @@ static int mt6370_chg_init_setting(struct mt6370_priv *priv)
 	ret = mt6370_chg_field_set(priv, F_IINLMTSEL, 2);
 	if (ret) {
 		dev_err(priv->dev, "Failed to set IINLMTSEL\n");
+		return ret;
+	}
+
+	/* Match stock Lenovo OTG low-battery protection (200 mV hysteresis, 20 ms deglitch) */
+	ret = regmap_update_bits(priv->regmap, MT6370_REG_VDDA_SUPPLY,
+				 MT6370_LBP_MASK, MT6370_LBP_200MV_20MS);
+	if (ret) {
+		dev_err(priv->dev, "Failed to configure OTG LBP\n");
 		return ret;
 	}
 

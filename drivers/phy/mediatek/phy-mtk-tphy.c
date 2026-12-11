@@ -115,19 +115,20 @@
 #define P2C_FORCE_IDDIG		BIT(9)
 #define P2C_RG_VBUSVALID		BIT(5)
 #define P2C_RG_SESSEND			BIT(4)
+#define P2C_RG_BVALID			BIT(3)
 #define P2C_RG_AVALID			BIT(2)
 #define P2C_RG_IDDIG			BIT(1)
+#define P2C_RG_VBUS_SIGNALS		(P2C_RG_VBUSVALID | P2C_RG_BVALID | P2C_RG_AVALID)
 /*
  * TCL 30 SE (MT6765): with only the bits above the controller never sees VBUS valid in host mode
  * (musb "VBUS_ERROR in a_wait_vrise"). The working PHY state is DTM1 = 0x3f2f (device) / 0x3f2d (host);
  * the bootloader leaves these extra bits set but they do not survive every boot path, so set them here.
  */
-#define P2C_MT6765_USB_EXTRA		(BIT(0) | BIT(3) | GENMASK(13, 8))
+#define P2C_MT6765_USB_EXTRA		(BIT(0) | GENMASK(13, 8))
 
 /*
- * submode for PHY_MODE_USB_HOST (shared with drivers/usb/musb/mediatek.c): present "no VBUS" (session end, not valid) to the
- * controller, so a host session can be started with a clean VBUS rising edge even when an attached device/charger already
- * holds real VBUS up.
+ * Submode (shared with drivers/usb/musb/mediatek.c): present "no VBUS" (session end, not valid) to the
+ * controller, so role transitions can start with a clean VBUS rising edge even when real VBUS is still up.
  */
 #define MTK_TPHY_SUBMODE_VBUS_LOW	BIT(0)
 
@@ -938,32 +939,40 @@ static void u2_phy_instance_exit(struct mtk_tphy *tphy,
 	}
 }
 
+static void u2_phy_set_vbus_state(u32 *dtm1, bool vbus_low)
+{
+	if (vbus_low) {
+		*dtm1 &= ~P2C_RG_VBUS_SIGNALS;
+		*dtm1 |= P2C_RG_SESSEND;
+	} else {
+		*dtm1 |= P2C_RG_VBUS_SIGNALS;
+		*dtm1 &= ~P2C_RG_SESSEND;
+	}
+}
+
 static void u2_phy_instance_set_mode(struct mtk_tphy *tphy,
 				     struct mtk_phy_instance *instance,
 				     enum phy_mode mode, int submode)
 {
 	struct u2phy_banks *u2_banks = &instance->u2_banks;
+	bool vbus_low = submode & MTK_TPHY_SUBMODE_VBUS_LOW;
 	u32 tmp;
 
 	tmp = readl(u2_banks->com + U3P_U2PHYDTM1);
 	switch (mode) {
 	case PHY_MODE_USB_DEVICE:
-		tmp |= P2C_FORCE_IDDIG | P2C_RG_IDDIG | P2C_MT6765_USB_EXTRA | P2C_RG_VBUSVALID | P2C_RG_AVALID;
-		tmp &= ~P2C_RG_SESSEND;
+		tmp |= P2C_FORCE_IDDIG | P2C_RG_IDDIG | P2C_MT6765_USB_EXTRA;
+		u2_phy_set_vbus_state(&tmp, vbus_low);
 		break;
 	case PHY_MODE_USB_HOST:
 		tmp |= P2C_FORCE_IDDIG | P2C_MT6765_USB_EXTRA;
 		tmp &= ~P2C_RG_IDDIG;
-		if (submode & MTK_TPHY_SUBMODE_VBUS_LOW) {
-			tmp &= ~(P2C_RG_VBUSVALID | P2C_RG_AVALID);
-			tmp |= P2C_RG_SESSEND;
-		} else {
-			tmp |= P2C_RG_VBUSVALID | P2C_RG_AVALID;
-			tmp &= ~P2C_RG_SESSEND;
-		}
+		u2_phy_set_vbus_state(&tmp, vbus_low);
 		break;
 	case PHY_MODE_USB_OTG:
 		tmp &= ~(P2C_FORCE_IDDIG | P2C_RG_IDDIG);
+		if (vbus_low)
+			u2_phy_set_vbus_state(&tmp, true);
 		break;
 	default:
 		return;

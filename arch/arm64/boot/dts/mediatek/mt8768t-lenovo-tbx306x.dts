@@ -6,11 +6,13 @@
 
 /dts-v1/;
 
+#include <dt-bindings/clock/mt6765-clk.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/iio/adc/mediatek,mt6370_adc.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/mediatek,mt6765-pinfunc.h>
+#include <dt-bindings/usb/pd.h>
 
 #include "mt6765.dtsi"
 #include "mt6357.dtsi"
@@ -148,6 +150,64 @@ i2c_lcd_bias_bus: i2c-gpio-6 {
 			regulator-boot-on;
 		};
 	};
+
+	/*
+	 * Stock hardware also puts stereo speaker amps (aw87519@58 left,
+	 * reset = GPIO174; aw87519@5b right, reset = GPIO153) and ac107@37
+	 * mic ADC on physical I2C6. Left disabled until mainline drivers exist.
+	 */
+	spk_amp_left: audio-amp@58 {
+		compatible = "awinic,aw87519_left";
+		reg = <0x58>;
+		reset-gpios = <&pio 174 GPIO_ACTIVE_HIGH>;
+		status = "disabled";
+	};
+
+	spk_amp_right: audio-amp@5b {
+		compatible = "awinic,aw87519_right";
+		reg = <0x5b>;
+		reset-gpios = <&pio 153 GPIO_ACTIVE_HIGH>;
+		status = "disabled";
+	};
+
+	ac107: audio-adc@37 {
+		compatible = "x-powers,ac107";
+		reg = <0x37>;
+		status = "disabled";
+	};
+};
+
+/*
+ * Active-low Pogo dock power switch (stock: dock,pogo2_en = GPIO28):
+ * driven HIGH before MT6370 OTG boost starts to isolate the Pogo path.
+ */
+usb_otg_pogo_isol: regulator-usb-otg-pogo-isol {
+	compatible = "regulator-fixed";
+	regulator-name = "usb-otg-pogo-isol";
+	regulator-min-microvolt = <5000000>;
+	regulator-max-microvolt = <5000000>;
+	gpio = <&pio 28 GPIO_ACTIVE_HIGH>;
+	enable-active-high;
+	pinctrl-names = "default";
+	pinctrl-0 = <&pogo_en_pins>;
+};
+
+/*
+ * External VBUS OTG load switch (stock: usb,vbus_gpio = GPIO169) gated downstream
+ * of MT6370 boost (mt6370_otg_vbus, which settles for 140 ms first), without
+ * setting MT6370 OTG_PIN_EN.
+ */
+usb_otg_vbus_switch: regulator-usb-otg-vbus {
+	compatible = "regulator-fixed";
+	regulator-name = "usb-otg-vbus-switch";
+	regulator-min-microvolt = <5000000>;
+	regulator-max-microvolt = <5000000>;
+	vin-supply = <&mt6370_otg_vbus>;
+	gpio = <&pio 169 GPIO_ACTIVE_HIGH>;
+	enable-active-high;
+	startup-delay-us = <20000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&usb_vbus_pins>;
 };
 };
 
@@ -216,9 +276,11 @@ pmic@34 {
 	compatible = "mediatek,mt6370";
 	reg = <0x34>;
 	wakeup-source;
-	interrupts-extended = <&pio 3 IRQ_TYPE_LEVEL_LOW>;
+	interrupts-extended = <&pio 2 IRQ_TYPE_LEVEL_LOW>;
 	interrupt-controller;
 	#interrupt-cells = <1>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&mt6370_pmu_pins>, <&tcpc_int_pins>;
 
 	mt6370_adc: adc {
 		compatible = "mediatek,mt6370-adc";
@@ -240,6 +302,7 @@ pmic@34 {
 
 		mt6370_otg_vbus: usb-otg-vbus-regulator {
 			regulator-name = "mt6370-usb-otg-vbus";
+			vin-supply = <&usb_otg_pogo_isol>;
 			regulator-min-microvolt = <4350000>;
 			regulator-max-microvolt = <5800000>;
 			regulator-min-microamp = <500000>;
@@ -312,6 +375,36 @@ pmic@34 {
 			regulator-max-microvolt = <4000000>;
 		};
 	};
+
+	mt6370_tcpc: tcpc {
+		compatible = "mediatek,mt6370-tcpc";
+		interrupts-extended = <&pio 41 IRQ_TYPE_LEVEL_LOW>;
+
+		connector {
+			compatible = "usb-c-connector";
+			label = "USB-C";
+			vbus-supply = <&usb_otg_vbus_switch>;
+			power-role = "dual";
+			try-power-role = "sink";
+			data-role = "dual";
+			source-pdos = <PDO_FIXED(5000, 1500, PDO_FIXED_DUAL_ROLE | PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
+			sink-pdos = <PDO_FIXED(5000, 2000, PDO_FIXED_DUAL_ROLE | PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
+			op-sink-microwatt = <10000000>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+
+					typec_role_ep: endpoint {
+						remote-endpoint = <&usb2_role_ep>;
+					};
+				};
+			};
+		};
+	};
 };
 };
 
@@ -325,9 +418,21 @@ pmic@34 {
 	interrupt-parent = <&pio>;
 	interrupts = <144 IRQ_TYPE_LEVEL_HIGH>;
 	#interrupt-cells = <2>;
+	mediatek,hp-pull-down;
+	mediatek,micbias0-microvolt = <1900000>;
+	mediatek,micbias1-microvolt = <2600000>;
+
+	mt6357_snd: sound-codec {
+		compatible = "mediatek,mt6357-sound";
+		vaud28-supply = <&mt6357_vaud28_reg>;
+	};
 };
 
 &mt6357_vdram_reg {
+	regulator-always-on;
+};
+
+&mt6357_vusb33_reg {
 	regulator-always-on;
 };
 
@@ -456,16 +561,99 @@ pmic@34 {
 		};
 	};
 
-	usb_pins: usb-pins {
-		id-pins {
-			pinmux = <PINMUX_GPIO41__FUNC_IDDIG>;
+	aud_default_pins: aud-default-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO136__FUNC_GPIO136>,
+				 <PINMUX_GPIO138__FUNC_GPIO138>,
+				 <PINMUX_GPIO139__FUNC_GPIO139>,
+				 <PINMUX_GPIO140__FUNC_GPIO140>,
+				 <PINMUX_GPIO142__FUNC_GPIO142>,
+				 <PINMUX_GPIO143__FUNC_GPIO143>;
+			input-enable;
+			bias-disable;
+		};
+	};
+
+	aud_mosi_off_pins: aud-mosi-off-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO136__FUNC_GPIO136>,
+				 <PINMUX_GPIO138__FUNC_GPIO138>,
+				 <PINMUX_GPIO139__FUNC_GPIO139>;
+			input-enable;
+			bias-disable;
+		};
+	};
+
+	aud_mosi_on_pins: aud-mosi-on-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO136__FUNC_AUD_CLK_MOSI>,
+				 <PINMUX_GPIO138__FUNC_AUD_DAT_MOSI0>,
+				 <PINMUX_GPIO139__FUNC_AUD_DAT_MOSI1>;
+		};
+	};
+
+	aud_miso_off_pins: aud-miso-off-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO140__FUNC_GPIO140>,
+				 <PINMUX_GPIO142__FUNC_GPIO142>,
+				 <PINMUX_GPIO143__FUNC_GPIO143>;
+			input-enable;
+			bias-disable;
+		};
+	};
+
+	aud_miso_on_pins: aud-miso-on-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO140__FUNC_AUD_CLK_MISO>,
+				 <PINMUX_GPIO142__FUNC_AUD_DAT_MISO0>,
+				 <PINMUX_GPIO143__FUNC_AUD_DAT_MISO1>;
+		};
+	};
+
+	aud_extamp_pins: aud-extamp-pins {
+		pins-pa-en {
+			pinmux = <PINMUX_GPIO151__FUNC_GPIO151>,
+				 <PINMUX_GPIO153__FUNC_GPIO153>,
+				 <PINMUX_GPIO174__FUNC_GPIO174>;
+			output-low;
+		};
+	};
+
+	accdet_pins: accdet-pins {
+		pins-eint {
+			pinmux = <PINMUX_GPIO9__FUNC_GPIO9>;
+			input-enable;
+			bias-disable;
+		};
+	};
+
+	mt6370_pmu_pins: mt6370-pmu-pins {
+		pins-int {
+			pinmux = <PINMUX_GPIO2__FUNC_GPIO2>;
 			input-enable;
 			bias-pull-up;
 		};
+	};
 
-		usb-vbus-pins {
-			pinmux = <PINMUX_GPIO42__FUNC_USB_DRVVBUS>;
-			output-high;
+	tcpc_int_pins: tcpc-int-pins {
+		pins-int {
+			pinmux = <PINMUX_GPIO41__FUNC_GPIO41>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+
+	pogo_en_pins: pogo-en-pins {
+		pins-pogo {
+			pinmux = <PINMUX_GPIO28__FUNC_GPIO28>;
+			output-low;
+		};
+	};
+
+	usb_vbus_pins: usb-vbus-pins {
+		pins-vbus {
+			pinmux = <PINMUX_GPIO169__FUNC_GPIO169>;
+			output-low;
 		};
 	};
 
@@ -589,23 +777,86 @@ pmic@34 {
 
 &usb2 {
 	status = "okay";
-	dr_mode = "peripheral";
+	dr_mode = "otg";
 	maximum-speed = "high-speed";
-	pinctrl-0 = <&usb_pins>;
-	pinctrl-names = "default";
 	role-switch-default-mode = "peripheral";
+	usb-role-switch;
 
-	usb_con: connector {
-		compatible = "gpio-usb-b-connector", "usb-b-connector";
-		type = "micro";
-		id-gpios = <&pio 41 GPIO_ACTIVE_HIGH>;
-		vbus-supply = <&mt6370_otg_vbus>;
+	port {
+		usb2_role_ep: endpoint {
+			remote-endpoint = <&typec_role_ep>;
+		};
 	};
 };
 
 &u2phy {
-  status = "okay";
+	status = "okay";
+};
 
+&u2port {
+	clocks = <&topckgen CLK_TOP_USB20_48M_EN>;
+	clock-names = "ref";
+	mediatek,discth = <15>;
+	mediatek,pre-emphasis = <1>;
+};
+
+/* ---- Audio: MT6765 AFE + MT6357 PMIC codec ---- */
+/ {
+	afe: afe@11220000 {
+		compatible = "mediatek,mt6765-afe-pcm";
+		reg = <0 0x11220000 0 0x1000>;
+		interrupts = <GIC_SPI 153 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&audio CLK_AUDIO_AFE>,
+			 <&audio CLK_AUDIO_DAC>,
+			 <&audio CLK_AUDIO_DAC_PREDIS>,
+			 <&audio CLK_AUDIO_ADC>,
+			 <&audio CLK_AUDIO_22M>,
+			 <&audio CLK_AUDIO_APLL_TUNER>,
+			 <&audio CLK_AUDIO_TML>,
+			 <&audio CLK_AUDIO_I2S1_BCLK>,
+			 <&audio CLK_AUDIO_I2S2_BCLK>,
+			 <&audio CLK_AUDIO_I2S3_BCLK>,
+			 <&audio CLK_AUDIO_I2S4_BCLK>,
+			 <&infracfg CLK_IFR_AUDIO>, <&infracfg CLK_IFR_AUDIO_26M_BCLK>,
+			 <&topckgen CLK_TOP_AUDIO_SEL>, <&topckgen CLK_TOP_AUD_INTBUS_SEL>,
+			 <&topckgen CLK_TOP_AUD_1_SEL>, <&topckgen CLK_TOP_AUD_ENGEN1_SEL>,
+			 <&topckgen CLK_TOP_APLL1>, <&topckgen CLK_TOP_APLL1_D8>,
+			 <&topckgen CLK_TOP_APLL12_DIV0>, <&topckgen CLK_TOP_APLL12_DIV1>,
+			 <&topckgen CLK_TOP_APLL12_DIV2>, <&topckgen CLK_TOP_APLL12_DIV3>,
+			 <&clk26m>;
+		clock-names = "aud_afe", "aud_dac", "aud_dac_predis", "aud_adc",
+			      "aud_22m", "aud_apll_tuner", "aud_tml",
+			      "aud_i2s1_bclk", "aud_i2s2_bclk", "aud_i2s3_bclk",
+			      "aud_i2s4_bclk",
+			      "aud_infra", "aud_26m_bclk",
+			      "top_audio_sel", "top_audio_intbus_sel",
+			      "top_aud_1_sel", "top_aud_engen1_sel",
+			      "top_apll1", "top_apll1_d8",
+			      "apll12_div0", "apll12_div1", "apll12_div2", "apll12_div3",
+			      "clk26m";
+		status = "okay";
+	};
+
+	/*
+	 * Do not set audio-routing here yet: mt6765-mt6357 only supports custom
+	 * board routing when widgets exist on the card driver (none for Speaker/
+	 * Mic yet) and mainline lacks drivers for dual AW87519 PAs / MT6357
+	 * ACCDET jack detection. Legacy probe binds INT ADDA <-> mt6357-sound.
+	 */
+	sound: sound {
+		compatible = "mediatek,mt6765-mt6357";
+		model = "Lenovo Tab M10 HD 2nd Gen";
+		mediatek,platform = <&afe>;
+		mediatek,audio-codec = <&mt6357_snd>;
+		pinctrl-names = "default", "miso_off", "miso_on",
+				"mosi_off", "mosi_on";
+		pinctrl-0 = <&aud_default_pins>;
+		pinctrl-1 = <&aud_miso_off_pins>;
+		pinctrl-2 = <&aud_miso_on_pins>;
+		pinctrl-3 = <&aud_mosi_off_pins>;
+		pinctrl-4 = <&aud_mosi_on_pins>;
+		status = "okay";
+	};
 };
 
 &uart0 {

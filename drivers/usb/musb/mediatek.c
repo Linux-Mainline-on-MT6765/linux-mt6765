@@ -64,137 +64,170 @@ static int mtk_musb_clks_get(struct mtk_glue *glue)
 	return devm_clk_bulk_get(dev, MTK_MUSB_CLKS_NUM, glue->clks);
 }
 
-/*
- * TCL 30 SE: starting a host session while a device (hub) is already attached / real VBUS is already up leaves the controller
- * as a B-device (DEVCTL 0x99, state a_wait_vrise, no CONNECT irq). host_seq selects experimental start sequences at runtime
- * (/sys/module/mediatek/parameters/host_seq), 0 = original behaviour:
- *   1  drop the gadget pull-up (POWER.SOFTCONN) first      2  show the controller "VBUS low" while the session starts
- *   4  pulse ID high -> low before the session             8  longer settle delays
- *  16  retry up to 3 times while DEVCTL still says B-device
- *  32  (any path) power-cycle the PHY before starting the host session, like the host->device path does
- */
-static int host_seq;
-module_param(host_seq, int, 0644);
-MODULE_PARM_DESC(host_seq, "host session start variant bitmask (see mediatek.c)");
-
 #define MTK_TPHY_SUBMODE_VBUS_LOW	BIT(0)	/* must match drivers/phy/mediatek/phy-mtk-tphy.c */
+
+static void mtk_musb_clear_power_bits(struct musb *musb, u8 mask)
+{
+	u8 power = musb_readb(musb->mregs, MUSB_POWER);
+
+	if (power & mask)
+		musb_writeb(musb->mregs, MUSB_POWER, power & ~mask);
+}
+
+static void mtk_musb_teardown_role(struct mtk_glue *glue, bool lock_musb)
+{
+	struct musb *musb = glue->musb;
+	unsigned long flags = 0;
+
+	if (lock_musb)
+		spin_lock_irqsave(&musb->lock, flags);
+
+	mtk_musb_clear_power_bits(musb, MUSB_POWER_SOFTCONN | MUSB_POWER_RESET);
+
+	if (glue->role == USB_ROLE_HOST) {
+		musb->is_active = 0;
+		if (musb->hcd) {
+			musb_host_resume_root_hub(musb);
+			musb_root_disconnect(musb);
+		}
+		musb_set_state(musb, OTG_STATE_B_IDLE);
+		MUSB_DEV_MODE(musb);
+	} else if (glue->role == USB_ROLE_DEVICE) {
+		if (musb->gadget_driver && musb->is_active)
+			musb_g_disconnect(musb);
+		musb->is_active = 0;
+		musb_set_state(musb, OTG_STATE_B_IDLE);
+		MUSB_DEV_MODE(musb);
+	}
+
+	musb_stop(musb);
+	musb_writeb(musb->mregs, MUSB_FADDR, 0);
+
+	if (lock_musb)
+		spin_unlock_irqrestore(&musb->lock, flags);
+}
 
 static void mtk_musb_host_session_start(struct mtk_glue *glue)
 {
 	struct musb *musb = glue->musb;
-	int seq = host_seq, try, tries = (seq & 16) ? 3 : 1;
-	unsigned int settle = (seq & 8) ? 40000 : 5000;
+	int try;
 	u8 devctl;
 
-	for (try = 0; try < tries; try++) {
-		devctl = readb(musb->mregs + MUSB_DEVCTL);
-		musb_writeb(musb->mregs, MUSB_DEVCTL, devctl & ~MUSB_DEVCTL_SESSION);
-		if (seq & 1)
-			musb_writeb(musb->mregs, MUSB_POWER, readb(musb->mregs + MUSB_POWER) & ~MUSB_POWER_SOFTCONN);
-		if (seq & 4) {
-			phy_set_mode(glue->phy, PHY_MODE_USB_DEVICE);
-			usleep_range(settle, settle + 1000);
-		}
-		phy_set_mode_ext(glue->phy, PHY_MODE_USB_HOST, (seq & 2) ? MTK_TPHY_SUBMODE_VBUS_LOW : 0);
-		usleep_range(settle, settle + 1000);
-		devctl = readb(musb->mregs + MUSB_DEVCTL) | MUSB_DEVCTL_SESSION;
-		musb_writeb(musb->mregs, MUSB_DEVCTL, devctl);
-		if (seq & 2) {
-			usleep_range(settle, settle + 1000);
-			phy_set_mode(glue->phy, PHY_MODE_USB_HOST);	/* VBUS valid again: a clean rising edge */
-		}
+	for (try = 0; try < 3; try++) {
+		musb_writeb(musb->mregs, MUSB_DEVCTL, 0);
+		mtk_musb_clear_power_bits(musb, MUSB_POWER_SOFTCONN | MUSB_POWER_RESET);
+		musb_writeb(musb->mregs, MUSB_FADDR, 0);
+
+		/*
+		 * Force ID low while presenting session-end (VBUS low) so the controller
+		 * samples A-device host mode on a clean VBUS-valid rising edge.
+		 */
+		phy_set_mode_ext(glue->phy, PHY_MODE_USB_HOST, MTK_TPHY_SUBMODE_VBUS_LOW);
+		usleep_range(10000, 12000);
+
+		musb_set_state(musb, OTG_STATE_A_WAIT_VRISE);
 		MUSB_HST_MODE(musb);
+		musb_start(musb);
+		usleep_range(5000, 6000);
+
+		phy_set_mode(glue->phy, PHY_MODE_USB_HOST);
 		msleep(20);
+
 		devctl = readb(musb->mregs + MUSB_DEVCTL);
-		dev_info(glue->dev, "host start seq=%d try=%d: DEVCTL=%02x state=%s\n", seq, try, devctl,
-			 musb_otg_state_string(musb));
+		dev_dbg(glue->dev, "host start try=%d: DEVCTL=%02x state=%s\n",
+			try, devctl, musb_otg_state_string(musb));
 		if (!(devctl & MUSB_DEVCTL_BDEVICE))
 			break;
 	}
 }
 
-static int mtk_otg_switch_set(struct mtk_glue *glue, enum usb_role role)
+static void mtk_musb_device_session_start(struct mtk_glue *glue, bool lock_musb)
 {
 	struct musb *musb = glue->musb;
-	u8 devctl = readb(musb->mregs + MUSB_DEVCTL);
-	enum usb_role new_role;
+	unsigned long flags = 0;
+	u8 power;
 
+	if (lock_musb)
+		spin_lock_irqsave(&musb->lock, flags);
+	musb_writeb(musb->mregs, MUSB_DEVCTL, 0);
+	mtk_musb_clear_power_bits(musb, MUSB_POWER_SOFTCONN | MUSB_POWER_RESET);
+	musb_writeb(musb->mregs, MUSB_FADDR, 0);
+	if (lock_musb)
+		spin_unlock_irqrestore(&musb->lock, flags);
+
+	/*
+	 * Force ID high with VBUS low first, then assert VBUS-valid so MUSB leaves any
+	 * stale host/idle state cleanly before restarting peripheral interrupts and D+ pull-up.
+	 */
+	phy_set_mode_ext(glue->phy, PHY_MODE_USB_DEVICE, MTK_TPHY_SUBMODE_VBUS_LOW);
+	usleep_range(10000, 12000);
+
+	musb_set_state(musb, OTG_STATE_B_IDLE);
+	MUSB_DEV_MODE(musb);
+
+	phy_set_mode(glue->phy, PHY_MODE_USB_DEVICE);
+	usleep_range(5000, 10000);
+
+	if (!musb->gadget_driver)
+		return;
+
+	musb_start(musb);
+	if (musb->softconnect) {
+		if (lock_musb)
+			spin_lock_irqsave(&musb->lock, flags);
+		power = musb_readb(musb->mregs, MUSB_POWER);
+		musb_writeb(musb->mregs, MUSB_POWER, power | MUSB_POWER_SOFTCONN);
+		if (lock_musb)
+			spin_unlock_irqrestore(&musb->lock, flags);
+	}
+}
+
+static int mtk_otg_switch_set(struct mtk_glue *glue, enum usb_role role,
+			      bool lock_musb)
+{
 	if (role == glue->role)
 		return 0;
 
 	switch (role) {
 	case USB_ROLE_HOST:
-		musb->xceiv->otg->state = OTG_STATE_A_WAIT_VRISE;
-		glue->phy_mode = PHY_MODE_USB_HOST;
-		new_role = USB_ROLE_HOST;
-		if (glue->role == USB_ROLE_NONE)
+		if (glue->role != USB_ROLE_NONE)
+			mtk_musb_teardown_role(glue, lock_musb);
+		else
 			phy_power_on(glue->phy);
 
-		/*
-		 * The controller samples the ID level when a session starts. End the running (device)
-		 * session and force ID low in the PHY first, otherwise DEVCTL keeps saying "B device"
-		 * and host mode never starts.
-		 */
-		if ((host_seq & 32) && glue->role != USB_ROLE_NONE) {
-			phy_power_off(glue->phy);
-			usleep_range(10000, 12000);
-			phy_power_on(glue->phy);
-		}
-		if (host_seq & ~32) {
-			mtk_musb_host_session_start(glue);
-			break;
-		}
-		musb_writeb(musb->mregs, MUSB_DEVCTL, devctl & ~MUSB_DEVCTL_SESSION);
-		phy_set_mode(glue->phy, PHY_MODE_USB_HOST);
-		usleep_range(5000, 6000);
-		devctl |= MUSB_DEVCTL_SESSION;
-		musb_writeb(musb->mregs, MUSB_DEVCTL, devctl);
-		MUSB_HST_MODE(musb);
+		mtk_musb_host_session_start(glue);
+		glue->phy_mode = PHY_MODE_USB_HOST;
+		glue->role = USB_ROLE_HOST;
 		break;
 	case USB_ROLE_DEVICE:
-		musb->xceiv->otg->state = OTG_STATE_B_IDLE;
-		glue->phy_mode = PHY_MODE_USB_DEVICE;
-		new_role = USB_ROLE_DEVICE;
-		devctl &= ~MUSB_DEVCTL_SESSION;
-		musb_writeb(musb->mregs, MUSB_DEVCTL, devctl);
-		if (glue->role == USB_ROLE_NONE)
+		if (glue->role != USB_ROLE_NONE)
+			mtk_musb_teardown_role(glue, lock_musb);
+		else
 			phy_power_on(glue->phy);
-		if (glue->role == USB_ROLE_HOST) {
-			/*
-			 * Coming back from host: put ID high again, then drop and re-assert the PHY's forced
-			 * VBUS-valid so the controller sees a fresh VBUS edge and starts a device session.
-			 */
-			phy_set_mode(glue->phy, PHY_MODE_USB_DEVICE);
-			phy_power_off(glue->phy);
-			usleep_range(10000, 12000);
-			phy_power_on(glue->phy);
-		}
 
-		MUSB_DEV_MODE(musb);
+		mtk_musb_device_session_start(glue, lock_musb);
+		glue->phy_mode = PHY_MODE_USB_DEVICE;
+		glue->role = USB_ROLE_DEVICE;
 		break;
 	case USB_ROLE_NONE:
+		mtk_musb_teardown_role(glue, lock_musb);
+		phy_set_mode_ext(glue->phy, PHY_MODE_USB_OTG,
+				 MTK_TPHY_SUBMODE_VBUS_LOW);
+		phy_power_off(glue->phy);
 		glue->phy_mode = PHY_MODE_USB_OTG;
-		new_role = USB_ROLE_NONE;
-		devctl &= ~MUSB_DEVCTL_SESSION;
-		musb_writeb(musb->mregs, MUSB_DEVCTL, devctl);
-		if (glue->role != USB_ROLE_NONE)
-			phy_power_off(glue->phy);
-
+		glue->role = USB_ROLE_NONE;
 		break;
 	default:
 		dev_err(glue->dev, "Invalid State\n");
 		return -EINVAL;
 	}
 
-	glue->role = new_role;
-	phy_set_mode(glue->phy, glue->phy_mode);
-
 	return 0;
 }
 
 static int musb_usb_role_sx_set(struct usb_role_switch *sw, enum usb_role role)
 {
-	return mtk_otg_switch_set(usb_role_switch_get_drvdata(sw), role);
+	return mtk_otg_switch_set(usb_role_switch_get_drvdata(sw), role, true);
 }
 
 static enum usb_role musb_usb_role_sx_get(struct usb_role_switch *sw)
@@ -325,8 +358,7 @@ static int mtk_musb_set_mode(struct musb *musb, u8 mode)
 		return -EINVAL;
 	}
 
-	mtk_otg_switch_set(glue, new_role);
-	return 0;
+	return mtk_otg_switch_set(glue, new_role, false);
 }
 
 static int mtk_musb_init(struct musb *musb)
