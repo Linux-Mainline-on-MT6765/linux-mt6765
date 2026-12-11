@@ -11,6 +11,7 @@
 #include <linux/err.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/types.h>
@@ -61,6 +62,7 @@ enum {
 
 static const struct snd_soc_dapm_widget mt6765_mt6357_widgets[] = {
 	SND_SOC_DAPM_OUTPUT("HDMI Out"),
+	SND_SOC_DAPM_SPK("Speaker", NULL),
 };
 
 static const struct snd_soc_dapm_route mt6765_mt6357_routes[] = {
@@ -301,6 +303,12 @@ static int mt6765_mt6357_dev_probe(struct mtk_soc_card_data *soc_card_data, bool
 	ret = parse_dai_link_info(card);
 	if (ret)
 		goto err;
+
+	if (of_property_present(dev->of_node, "aux-devs")) {
+		ret = snd_soc_of_parse_aux_devs(card, "aux-devs");
+		if (ret)
+			goto err;
+	}
 
 	mach_priv = devm_kzalloc(dev, sizeof(*mach_priv),
 				 GFP_KERNEL);

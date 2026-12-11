@@ -125,8 +125,9 @@ i2c_lcd_bias_bus: i2c-gpio-6 {
 	sda-gpios = <&pio 162 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
 	scl-gpios = <&pio 161 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
 	pinctrl-names = "default";
-	pinctrl-0 = <&i2c6_gpio_pins>;
-	i2c-gpio,delay-us = <5>;
+	pinctrl-0 = <&i2c6_pins>;
+	/* ~5 kHz: internal PU (RSEL not modelled in mainline) is weak/slow */
+	i2c-gpio,delay-us = <100>;
 	#address-cells = <1>;
 	#size-cells = <0>;
 
@@ -149,25 +150,6 @@ i2c_lcd_bias_bus: i2c-gpio-6 {
 			enable-gpios = <&pio 168 GPIO_ACTIVE_HIGH>;
 			regulator-boot-on;
 		};
-	};
-
-	/*
-	 * Stock hardware also puts stereo speaker amps (aw87519@58 left,
-	 * reset = GPIO174; aw87519@5b right, reset = GPIO153) and ac107@37
-	 * mic ADC on physical I2C6. Left disabled until mainline drivers exist.
-	 */
-	spk_amp_left: audio-amp@58 {
-		compatible = "awinic,aw87519_left";
-		reg = <0x58>;
-		reset-gpios = <&pio 174 GPIO_ACTIVE_HIGH>;
-		status = "disabled";
-	};
-
-	spk_amp_right: audio-amp@5b {
-		compatible = "awinic,aw87519_right";
-		reg = <0x5b>;
-		reset-gpios = <&pio 153 GPIO_ACTIVE_HIGH>;
-		status = "disabled";
 	};
 
 	ac107: audio-adc@37 {
@@ -436,6 +418,23 @@ pmic@34 {
 	regulator-always-on;
 };
 
+/*
+ * Stock keeps vio18 (I/O domain / I2C pull-up rail) and vldo28
+ * (regulator-default-on) enabled; keep the rails powering the I2C6
+ * bus, amps and bias chips up so nothing gates them off at boot.
+ */
+&mt6357_vio18_reg {
+	regulator-always-on;
+};
+
+&mt6357_vio28_reg {
+	regulator-always-on;
+};
+
+&mt6357_vldo28_reg {
+	regulator-always-on;
+};
+
 &pwrap {
 	status = "okay";
 };
@@ -458,11 +457,11 @@ pmic@34 {
 	};
 */
 
-	i2c6_gpio_pins: i2c6-gpio-pins {
+	i2c6_pins: i2c6-pins {
 		pins-bus {
-			pinmux = <PINMUX_GPIO162__FUNC_GPIO162>,
-				 <PINMUX_GPIO161__FUNC_GPIO161>;
-			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+			pinmux = <PINMUX_GPIO161__FUNC_GPIO161>,
+				 <PINMUX_GPIO162__FUNC_GPIO162>;
+			bias-pull-up;
 		};
 	};
 
@@ -610,11 +609,16 @@ pmic@34 {
 		};
 	};
 
-	aud_extamp_pins: aud-extamp-pins {
+	aud_extamp_left_pins: aud-extamp-left-pins {
 		pins-pa-en {
-			pinmux = <PINMUX_GPIO151__FUNC_GPIO151>,
-				 <PINMUX_GPIO153__FUNC_GPIO153>,
-				 <PINMUX_GPIO174__FUNC_GPIO174>;
+			pinmux = <PINMUX_GPIO174__FUNC_GPIO174>;
+			output-low;
+		};
+	};
+
+	aud_extamp_right_pins: aud-extamp-right-pins {
+		pins-pa-en {
+			pinmux = <PINMUX_GPIO153__FUNC_GPIO153>;
 			output-low;
 		};
 	};
@@ -837,17 +841,28 @@ pmic@34 {
 		status = "okay";
 	};
 
-	/*
-	 * Do not set audio-routing here yet: mt6765-mt6357 only supports custom
-	 * board routing when widgets exist on the card driver (none for Speaker/
-	 * Mic yet) and mainline lacks drivers for dual AW87519 PAs / MT6357
-	 * ACCDET jack detection. Legacy probe binds INT ADDA <-> mt6357-sound.
-	 */
+	ext_amp_left: audio-amp-left {
+		compatible = "simple-audio-amplifier";
+		enable-gpios = <&pio 151 GPIO_ACTIVE_HIGH>;
+		sound-name-prefix = "Left";
+	};
+
+	ext_amp_right: audio-amp-right {
+		compatible = "simple-audio-amplifier";
+		enable-gpios = <&pio 153 GPIO_ACTIVE_HIGH>;
+		sound-name-prefix = "Right";
+	};
+
 	sound: sound {
 		compatible = "mediatek,mt6765-mt6357";
 		model = "Lenovo Tab M10 HD 2nd Gen";
 		mediatek,platform = <&afe>;
 		mediatek,audio-codec = <&mt6357_snd>;
+		aux-devs = <&ext_amp_left>, <&ext_amp_right>;
+		audio-routing = "Left INL", "Headphones",
+				"Left INR", "Headphones",
+				"Right INL", "Headphones",
+				"Right INR", "Headphones";
 		pinctrl-names = "default", "miso_off", "miso_on",
 				"mosi_off", "mosi_on";
 		pinctrl-0 = <&aud_default_pins>;
