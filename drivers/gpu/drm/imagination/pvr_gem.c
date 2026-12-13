@@ -46,7 +46,16 @@ static int pvr_gem_mmap(struct drm_gem_object *gem_obj, struct vm_area_struct *v
 	struct pvr_gem_object *pvr_obj = gem_to_pvr_gem(gem_obj);
 	struct drm_gem_shmem_object *shmem_obj = shmem_gem_from_pvr_gem(pvr_obj);
 
-	if (!(pvr_obj->flags & DRM_PVR_BO_ALLOW_CPU_USERSPACE_ACCESS))
+	/*
+	 * Imported buffer objects are owned by their exporter, which decides
+	 * whether and how its buffer may be mapped to userspace. The shmem
+	 * helper forwards the mmap to the exporter and propagates its errors,
+	 * so don't apply our native CPU-access policy to them. Objects created
+	 * by this device, including same-device PRIME imports which reuse the
+	 * native GEM object, still require the CPU-userspace-access flag.
+	 */
+	if (!drm_gem_is_imported(gem_obj) &&
+	    !(pvr_obj->flags & DRM_PVR_BO_ALLOW_CPU_USERSPACE_ACCESS))
 		return -EINVAL;
 
 	return drm_gem_shmem_mmap(shmem_obj, vma);
