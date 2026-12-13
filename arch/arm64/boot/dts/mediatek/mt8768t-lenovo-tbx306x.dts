@@ -41,7 +41,7 @@ chosen {
 		height = <1280>;
 		stride = <(800 * 4)>;
 		format = "a8r8g8b8";
-		status = "okay";
+		status = "disabled";
 	};
 };
 
