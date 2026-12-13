@@ -45,10 +45,211 @@ chosen {
 	};
 };
 
-memory@40000000 {
-	device_type = "memory";
-	reg = <0x0 0x40000000 0x0 0x80000000>;
-};
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x0 0x40000000 0x0 0x80000000>;
+	};
+
+	/* CONSYS hardware startup + ROM patch; WMT/STP still lives in userspace. */
+	consys: consys@18002000 {
+		compatible = "mediatek,mt6765-consys";
+		#address-cells = <2>;
+		#size-cells = <2>;
+
+		/* Index order matches out/09-registers.md and vendor LK DTB. */
+		reg = <0 0x18002000 0 0x1000>,	/* 0: mcu */
+		      <0 0x10007000 0 0x100>,	/* 1: ap_rgu */
+		      <0 0x10001000 0 0x1000>,	/* 2: topckgen */
+		      <0 0x10006000 0 0x1000>,	/* 3: spm */
+		      <0 0x18007000 0 0x1000>,	/* 4: hif_on */
+		      <0 0x180b1000 0 0x1000>,	/* 5: top_misc_off */
+		      <0 0x180a3000 0 0x1000>,	/* 6: cfg_on */
+		      <0 0 0 0>,			/* 7: unused */
+		      <0 0x180c1000 0 0x1000>,	/* 8: top_misc_on */
+		      <0 0x18004000 0 0x1000>,	/* 9: pdma */
+		      <0 0 0 0>,			/* 10: unused */
+		      <0 0 0 0>,			/* 11: unused */
+		      <0 0x1020e000 0 0x1000>;	/* 12: infracfg */
+
+		/* IRQ numbers from the vendor LK DTB (repack/dtb). */
+		interrupts = <GIC_SPI 267 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 269 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 270 IRQ_TYPE_LEVEL_HIGH>;
+		memory-region = <&consys_mem>;
+		power-domains = <&spm MT6765_POWER_DOMAIN_CONN>;
+
+		/*
+		 * No in-tree clock provider exposes SCPSYS "conn", so the driver
+		 * continues without a "conn" clock (devm_clk_get() == -ENOENT).
+		 */
+		vcn18-supply = <&mt6357_vcn18_reg>;
+		vcn28-supply = <&mt6357_vcn28_reg>;
+		vcn33_bt-supply = <&mt6357_vcn33_bt_reg>;
+
+		mediatek,adie-pinmux-base = /bits/ 64 <0x10005000>;
+		mediatek,adie-drv-base = /bits/ 64 <0x10002c00>;
+	};
+
+	/* [CODE] Same reg/IRQ layout as the stock vendor DTB (repack/dts).
+	 * Clock IDs below are mainline infracfg indices, not vendor indices.
+	 */
+	btif: btif@1100c000 {
+		compatible = "mediatek,btif";
+		reg = <0 0x1100c000 0 0x1000>,
+		      <0 0x11000880 0 0x80>,
+		      <0 0x11000900 0 0x80>;
+		interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 132 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 133 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&infracfg CLK_IFR_BTIF>, <&infracfg CLK_IFR_AP_DMA>;
+		clock-names = "btifc", "apdmac";
+	};
+
+	/* Test topology: loopback host + hub with a Wi-Fi WMT client. */
+	stp_loopback: stp {
+		compatible = "stp-host,loopback";
+	};
+
+	bat_profile: battery {
+		compatible = "simple-battery";
+
+		/* 5000 mAh Nominal Capacity */
+		charge-full-design-microamp-hours = <5000000>;
+
+		/* BN56 typical internal voltage parameters */
+		voltage-min-design-microvolt = <3400000>; // 3.4V Empty cut-off
+		voltage-max-design-microvolt = <4400000>; // 4.4V Max charge voltage
+
+		/* Operating temperature constraints (typical Li-Polymer) */
+		over-temperature-threshold-alert = <45000>; // 45°C
+		under-temperature-threshold-alert = <0>;     // 0°C
+
+		/* Internal resistance framework if using exact fuel gauge monitoring */
+		internal-resistance-micro-ohms = <100000>;
+	};
+
+	stp_hub {
+		compatible = "stp-hub";
+		stp-host = <&stp_loopback>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* WMT control channel: FUNC_CTRL(WMT/WIFI, ON), no netdev. */
+		wifi_wmt@4 {
+			reg = <4>;
+			compatible = "stp-client,wifi";
+			consys = <&consys>;
+		};
+
+		/* Keep a raw client on the vendor LPBK channel for testing. */
+		raw@9 {
+			reg = <9>;
+			compatible = "stp-client,raw";
+		};
+	};
+
+	/* [UNVERIFIED] Real BTIF host drives BT on STP channel 0.  Wi-Fi WMT
+	 * control deliberately stays on the loopback hub until the real host
+	 * has been validated on hardware; moving wifi_wmt@4 here is a
+	 * one-line change once WMT events come back over BTIF.
+	 */
+	stp_hub_bt {
+		compatible = "stp-hub";
+		stp-host = <&btif>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* [CODE] Vendor BT uses STP channel 0 with H4 payloads.  This
+		 * client is the in-kernel "bluez mode" route: frames go straight
+		 * to hci_recv_frame(), no /dev/stpbt queue.
+		 */
+		bt@0 {
+			reg = <0>;
+			compatible = "stp-client,bt";
+		};
+
+		/* [CODE] Userspace WMT/BT experiments over /dev/stpN.  This raw
+		 * client sees WMT (channel 4) frames on the real BTIF host.
+		 */
+		raw_wmt@4 {
+			reg = <4>;
+			compatible = "stp-client,raw";
+		};
+	};
+
+	/* Wi-Fi AXI device inside CONSYS; gen4m driver binds to this. */
+	wifi@18000000 {
+		compatible = "mediatek,wifi";
+		reg = <0 0x18000000 0 0x100000>;
+		interrupts = <GIC_SPI 268 IRQ_TYPE_LEVEL_LOW>;
+		memory-region = <&wifi_mem>;
+	};
+
+	/*
+	 * Legacy MTK modem (ECCCI / CCCI).  Reg/interrupt layout is copied
+	 * verbatim from the vendor DTB (LIVE_FDT_RECOVERY.dts:3095-3113).
+	 *
+	 * ccci,modem_info_v2 is the LK hand-off: LK overwrites this 12-word
+	 * struct at boot with the modem image location.  Until a driver binds,
+	 * this node mainly makes the hand-off observable through
+	 * /sys/firmware/devicetree/base/mddriver@10014000/ccci,modem_info_v2.
+	 *
+	 * MD1 power comes from the upstream genpd (MTK_SCPD_MODEM_LEGACY_PWRSEQ,
+	 * see drivers/pmdomain/mediatek/mt6765-pm-domains.h); vmodem is the
+	 * domain-supply attached in the board file.
+	 */
+	mddriver: mddriver@10014000 {
+		compatible = "mediatek,mddriver", "mediatek,mddriver-mt6765";
+
+		/* 0: CLDMA AP, 1: CLDMA misc, 2: CCIF AP, 3: CCIF MD */
+		reg = <0 0x10014000 0 0x1000>,
+		      <0 0x1021b000 0 0x1000>,
+		      <0 0x10209000 0 0x1000>,
+		      <0 0x1020a000 0 0x1000>;
+		reg-names = "cldma_ap", "cldma_md", "ccif_ap", "ccif_md";
+
+		interrupts = <GIC_SPI 165 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 148 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 149 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 261 IRQ_TYPE_EDGE_FALLING>;
+		interrupt-names = "cldma", "ccif_ap", "ccif_md", "md_wdt";
+
+		mediatek,mdhif_type = <3>;	/* CLDMA */
+		mediatek,md_id = <0>;		/* MD_SYS1 */
+		mediatek,md_generation = <0x1895>;
+		mediatek,offset_apon_md1 = <0x1c24>;
+		mediatek,cldma_capability = <6>;
+		mediatek,ap_plat_info = <6765>;
+
+		/* LK writes the real values here at boot; zeros = "no image". */
+		ccci,modem_info_v2 = <0 0 0 0 0 0 0 0 0 0 0 0>;
+
+		/*
+		 * No power-domains here on purpose: the bootloader already
+		 * powers MD1 up (and may keep the modem running), so making
+		 * the kernel re-run the SCPSYS power-on sequence wedges the
+		 * interconnect.  The driver checks the SPM MD1 status bit
+		 * before it touches any MD register.
+		 */
+		_vmodem-supply = <&mt6357_vmodem_reg>;
+
+		clocks = <&infracfg CLK_IFR_CLDMA_BCLK>,
+			 <&infracfg CLK_IFR_CCIF_AP>,
+			 <&infracfg CLK_IFR_CCIF_MD>,
+			 <&infracfg CLK_IFR_CCIF1_AP>,
+			 <&infracfg CLK_IFR_CCIF1_MD>,
+			 <&infracfg CLK_IFR_CCIF2_AP>,
+			 <&infracfg CLK_IFR_CCIF2_MD>,
+			 <&topckgen CLK_TOP_MD_26M>,
+			 <&topckgen CLK_TOP_MD_32K>;
+		clock-names = "infra-cldma-bclk",
+			      "infra-ccif-ap", "infra-ccif-md",
+			      "infra-ccif1-ap", "infra-ccif1-md",
+			      "infra-ccif2-ap", "infra-ccif2-md",
+			      "md-26m", "md-32k";
+
+		status = "okay";
+	};
 
 reserved-memory {
 	#address-cells = <0x02>;
@@ -67,6 +268,16 @@ reserved-memory {
 
 	pstore: memory@47c90000 {
 		reg = <0x00 0x47c90000 0x00 0xe0000>;
+		no-map;
+	};
+
+	consys_mem: memory@50000000 {
+		reg = <0x00 0x50000000 0x00 0x400000>;
+		no-map;
+	};
+
+	wifi_mem: memory@50800000 {
+		reg = <0x00 0x50800000 0x00 0x300000>;
 		no-map;
 	};
 
