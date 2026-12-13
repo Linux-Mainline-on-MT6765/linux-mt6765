@@ -8,6 +8,7 @@
 
 #include <dt-bindings/clock/mt6765-clk.h>
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/iio/adc/mediatek,mt6357-auxadc.h>
 #include <dt-bindings/iio/adc/mediatek,mt6370_adc.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
@@ -113,19 +114,131 @@ chosen {
 	bat_profile: battery {
 		compatible = "simple-battery";
 
-		/* 5000 mAh Nominal Capacity */
+		/* 5000 mAh capacity in my tablet */
 		charge-full-design-microamp-hours = <5000000>;
+		voltage-min-design-microvolt = <3400000>;
+		voltage-max-design-microvolt = <4400000>;
+		constant-charge-voltage-max-microvolt = <4400000>;
+		charge-term-current-microamp = <200000>;
 
-		/* BN56 typical internal voltage parameters */
-		voltage-min-design-microvolt = <3400000>; // 3.4V Empty cut-off
-		voltage-max-design-microvolt = <4400000>; // 4.4V Max charge voltage
+		/* Operating temperature constraints (Li-Polymer, same as stock kernel in my case) */
+		alert-celsius = <0 45>;
+		operating-range-celsius = <(-10) 50>;
 
-		/* Operating temperature constraints (typical Li-Polymer) */
-		over-temperature-threshold-alert = <45000>; // 45°C
-		under-temperature-threshold-alert = <0>;     // 0°C
+		factory-internal-resistance-micro-ohms = <135000>;
 
-		/* Internal resistance framework if using exact fuel gauge monitoring */
-		internal-resistance-micro-ohms = <100000>;
+		/* From stock */
+		ocv-capacity-celsius = <50 25 10 0 (-10)>;
+		ocv-capacity-table-0 =
+			<4390500 100>,
+			<4331800 95>,
+			<4273000 90>,
+			<4212400 85>,
+			<4152700 80>,
+			<4096100 75>,
+			<4043600 70>,
+			<3995600 65>,
+			<3952300 60>,
+			<3892600 55>,
+			<3857500 49>,
+			<3831400 44>,
+			<3810700 39>,
+			<3793500 34>,
+			<3777100 29>,
+			<3748000 24>,
+			<3727600 19>,
+			<3699900 14>,
+			<3678400 9>,
+			<3629000 4>,
+			<3265800 0>;
+		ocv-capacity-table-1 =
+			<4384300 100>,
+			<4326000 95>,
+			<4266800 90>,
+			<4205900 85>,
+			<4145200 80>,
+			<4090900 75>,
+			<4038600 70>,
+			<3990100 65>,
+			<3947500 60>,
+			<3886900 55>,
+			<3854000 49>,
+			<3829500 44>,
+			<3809600 39>,
+			<3794100 34>,
+			<3780500 29>,
+			<3762000 24>,
+			<3743400 19>,
+			<3714500 14>,
+			<3691900 9>,
+			<3645000 4>,
+			<3256400 0>;
+		ocv-capacity-table-2 =
+			<4380600 100>,
+			<4316200 95>,
+			<4254700 90>,
+			<4193600 85>,
+			<4135100 80>,
+			<4080300 75>,
+			<4027500 70>,
+			<3978800 65>,
+			<3928300 60>,
+			<3875000 55>,
+			<3845400 49>,
+			<3821500 44>,
+			<3803300 39>,
+			<3787900 34>,
+			<3777100 29>,
+			<3762600 24>,
+			<3740800 19>,
+			<3707200 14>,
+			<3687400 9>,
+			<3566800 4>,
+			<3360000 0>;
+		ocv-capacity-table-3 =
+			<4363800 100>,
+			<4276800 95>,
+			<4212700 90>,
+			<4152900 85>,
+			<4096200 80>,
+			<4043400 75>,
+			<3989600 70>,
+			<3940300 65>,
+			<3886300 60>,
+			<3849700 55>,
+			<3823700 49>,
+			<3803300 44>,
+			<3788900 39>,
+			<3779800 34>,
+			<3768200 29>,
+			<3748000 24>,
+			<3715800 19>,
+			<3684500 14>,
+			<3636200 9>,
+			<3463500 4>,
+			<3463500 0>;
+		ocv-capacity-table-4 =
+			<4361400 100>,
+			<4232500 95>,
+			<4160900 90>,
+			<4097200 85>,
+			<4030700 80>,
+			<3961200 75>,
+			<3910100 70>,
+			<3873000 65>,
+			<3842400 60>,
+			<3817000 55>,
+			<3796400 49>,
+			<3779100 44>,
+			<3755900 39>,
+			<3726600 34>,
+			<3697100 29>,
+			<3626400 24>,
+			<3420100 19>,
+			<3420100 14>,
+			<3420100 9>,
+			<3420100 4>,
+			<3420100 0>;
 	};
 
 	stp_hub {
@@ -492,6 +605,7 @@ pmic@34 {
 		interrupt-names = "uvp_d_evt", "attach_i", "mivr";
 		interrupts = <68>, <48>, <6>;
 		io-channels = <&mt6370_adc MT6370_CHAN_IBUS>;
+		io-channel-names = "ibus";
 
 		mt6370_otg_vbus: usb-otg-vbus-regulator {
 			regulator-name = "mt6370-usb-otg-vbus";
@@ -618,6 +732,18 @@ pmic@34 {
 	mt6357_snd: sound-codec {
 		compatible = "mediatek,mt6357-sound";
 		vaud28-supply = <&mt6357_vaud28_reg>;
+	};
+
+	mt6357_battery: battery {
+		compatible = "mediatek,mt6357-battery";
+		io-channels = <&pmic_adc MT6357_AUXADC_BATADC>,
+			      <&pmic_adc MT6357_AUXADC_BAT_TEMP>;
+		io-channel-names = "batadc", "battemp";
+		monitored-battery = <&bat_profile>;
+		power-supplies = <&mt6370_charger>;
+		mediatek,r-fg-mohm = <10>;
+		mediatek,rbat-pull-up-ohms = <16900>;
+		mediatek,rbat-pull-up-mv = <1800>;
 	};
 };
 

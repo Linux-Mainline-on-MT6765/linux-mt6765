@@ -103,6 +103,7 @@ enum mt6370_irq {
 struct mt6370_priv {
 	struct device *dev;
 	struct iio_channel *iio_adcs;
+	struct iio_channel *ibus_chan;
 	struct mutex attach_lock;
 	struct power_supply *psy;
 	struct regmap *regmap;
@@ -267,6 +268,29 @@ static int mt6370_chg_otg_of_parse_cb(struct device_node *of,
 				  MT6370_OTG_PIN_EN_MASK);
 }
 
+static void mt6370_chg_sync_tcpm_limit(struct mt6370_priv *priv)
+{
+	struct power_supply *tcpm_psy;
+	union power_supply_propval val;
+	int ret;
+
+	tcpm_psy = power_supply_get_by_name("tcpm-source-psy-mt6370-tcpc.12.auto");
+	if (!tcpm_psy)
+		return;
+
+	ret = power_supply_get_property(tcpm_psy, POWER_SUPPLY_PROP_ONLINE, &val);
+	if (ret || !val.intval)
+		goto out_put;
+
+	ret = power_supply_get_property(tcpm_psy,
+					POWER_SUPPLY_PROP_CURRENT_MAX, &val);
+	if (!ret && val.intval >= 500000)
+		mt6370_chg_field_set(priv, F_IAICR, val.intval);
+
+out_put:
+	power_supply_put(tcpm_psy);
+}
+
 static void mt6370_chg_bc12_work_func(struct work_struct *work)
 {
 	struct mt6370_priv *priv = container_of(work, struct mt6370_priv,
@@ -305,12 +329,15 @@ static void mt6370_chg_bc12_work_func(struct work_struct *work)
 	case MT6370_USB_STAT_SDP:
 	case MT6370_USB_STAT_SDP_NSTD:
 		priv->psy_usb_type = POWER_SUPPLY_USB_TYPE_SDP;
+		mt6370_chg_field_set(priv, F_IAICR, 500000);
 		break;
 	case MT6370_USB_STAT_DCP:
 		priv->psy_usb_type = POWER_SUPPLY_USB_TYPE_DCP;
+		mt6370_chg_field_set(priv, F_IAICR, 2000000);
 		break;
 	case MT6370_USB_STAT_CDP:
 		priv->psy_usb_type = POWER_SUPPLY_USB_TYPE_CDP;
+		mt6370_chg_field_set(priv, F_IAICR, 1500000);
 		break;
 	case MT6370_USB_STAT_NO_VBUS:
 	case MT6370_USB_STAT_VBUS_FLOW_IS_UNDER_GOING:
@@ -322,8 +349,10 @@ static void mt6370_chg_bc12_work_func(struct work_struct *work)
 bc12_work_func_out:
 	mutex_unlock(&priv->attach_lock);
 
-	if (rpt_psy)
+	if (rpt_psy) {
+		mt6370_chg_sync_tcpm_limit(priv);
 		power_supply_changed(priv->psy);
+	}
 }
 
 static int mt6370_chg_toggle_cfo(struct mt6370_priv *priv)
@@ -361,10 +390,24 @@ static int mt6370_chg_toggle_cfo(struct mt6370_priv *priv)
 static int mt6370_chg_read_adc_chan(struct mt6370_priv *priv, unsigned int chan,
 				    int *val)
 {
+	unsigned int i;
 	int ret;
 
-	if (chan >= MT6370_ADC_CHAN_MAX)
-		return -EINVAL;
+	if (chan == MT6370_ADC_CHAN_IBUS && !IS_ERR_OR_NULL(priv->ibus_chan) &&
+	    priv->ibus_chan->indio_dev) {
+		ret = iio_read_channel_processed(priv->ibus_chan, val);
+		if (ret)
+			dev_err(priv->dev, "Failed to read ADC\n");
+		return ret;
+	}
+
+	if (chan >= MT6370_ADC_CHAN_MAX || IS_ERR_OR_NULL(priv->iio_adcs))
+		return -ENODEV;
+
+	for (i = 0; i <= chan; i++) {
+		if (!priv->iio_adcs[i].indio_dev)
+			return -ENODEV;
+	}
 
 	ret = iio_read_channel_processed(&priv->iio_adcs[chan], val);
 	if (ret)
@@ -387,6 +430,10 @@ static void mt6370_chg_mivr_dwork_func(struct work_struct *work)
 	}
 
 	if (!mivr_stat)
+		goto mivr_handler_out;
+
+	if ((IS_ERR_OR_NULL(priv->ibus_chan) || !priv->ibus_chan->indio_dev) &&
+	    IS_ERR_OR_NULL(priv->iio_adcs))
 		goto mivr_handler_out;
 
 	ret = mt6370_chg_read_adc_chan(priv, MT6370_ADC_CHAN_IBUS, &ibus);
@@ -551,6 +598,7 @@ static int mt6370_chg_get_property(struct power_supply *psy,
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_ONLINE:
+		mt6370_chg_sync_tcpm_limit(priv);
 		return mt6370_chg_get_online(priv, val);
 	case POWER_SUPPLY_PROP_STATUS:
 		return mt6370_chg_get_status(priv, val);
@@ -1010,10 +1058,16 @@ static int mt6370_chg_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, priv);
 
-	priv->iio_adcs = devm_iio_channel_get_all(priv->dev);
-	if (IS_ERR(priv->iio_adcs))
-		return dev_err_probe(dev, PTR_ERR(priv->iio_adcs),
-				     "Failed to get iio adc\n");
+	priv->ibus_chan = devm_iio_channel_get(priv->dev, "ibus");
+	if (IS_ERR(priv->ibus_chan)) {
+		if (PTR_ERR(priv->ibus_chan) == -EPROBE_DEFER)
+			return -EPROBE_DEFER;
+		priv->ibus_chan = NULL;
+		priv->iio_adcs = devm_iio_channel_get_all(priv->dev);
+		if (IS_ERR(priv->iio_adcs))
+			return dev_err_probe(dev, PTR_ERR(priv->iio_adcs),
+					     "Failed to get iio adc\n");
+	}
 
 	ret = mt6370_chg_init_otg_regulator(priv);
 	if (ret)
