@@ -29,8 +29,10 @@
 #include <linux/string.h>
 
 #define HIMAX_MAX_POINTS			10
+/* Stock defined 10 touch points. */
 #define HIMAX_EVENT_ALL_SIZE			128
 #define HIMAX_I2C_RETRY_TIMES			3
+/* The I2C retry count is set to 3 on stock. */
 
 #define HIMAX_AHB_ADDR_BYTE_0			0x00
 #define HIMAX_AHB_ADDR_WDATA_BYTE_0		0x04
@@ -71,20 +73,23 @@
 
 #define HIMAX_INVALID_COORD			0xffff
 
-struct himax_event_point {
+/* Above values are extraced from Lenovo Tab M10HD's downstream Linux 4.19. */
+
+struct __attribute__((packed)) himax_event_point {
 	__be16 x;
 	__be16 y;
-} __packed;
+};
 
-struct himax_event {
+struct __attribute__((packed)) himax_event {
 	struct himax_event_point points[HIMAX_MAX_POINTS];
 	u8 majors[HIMAX_MAX_POINTS];
 	u8 pad0[2];
 	u8 num_points;
 	u8 pad1[2];
 	u8 checksum_fix;
-} __packed;
+};
 
+/* Assert here so it does not produce a sneaky bug if the structure happens to be modified */
 static_assert(sizeof(struct himax_event) == 56);
 
 struct himax_ts_data;
@@ -140,6 +145,9 @@ static int himax_write_reg8(struct himax_ts_data *ts, u8 reg, u8 val)
 static int himax_read_reg(struct himax_ts_data *ts, u8 reg, void *buf,
 			  size_t length)
 {
+	int retry;
+	int ret = -EIO;
+
 	struct i2c_msg msgs[] = {
 		{
 			.addr = ts->client->addr,
@@ -154,8 +162,6 @@ static int himax_read_reg(struct himax_ts_data *ts, u8 reg, void *buf,
 			.buf = buf,
 		},
 	};
-	int retry;
-	int ret = -EIO;
 
 	for (retry = 0; retry < HIMAX_I2C_RETRY_TIMES; retry++) {
 		ret = i2c_transfer(ts->client->adapter, msgs, ARRAY_SIZE(msgs));
@@ -237,6 +243,7 @@ static int himax_ahb_write32(struct himax_ts_data *ts, u32 address, u32 val)
 
 static void himax_reset(struct himax_ts_data *ts)
 {
+	/* Reset sequence extracted from stock driver. */
 	gpiod_set_value_cansleep(ts->gpiod_rst, 1);
 	msleep(20);
 	gpiod_set_value_cansleep(ts->gpiod_rst, 0);
