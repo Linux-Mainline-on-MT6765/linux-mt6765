@@ -4590,13 +4590,15 @@ static int wfwdl_disconnect(struct wiphy *wiphy, struct net_device *dev,
 }
 
 static int wfwdl_add_key(struct wiphy *wiphy, struct wireless_dev *wdev,
-			 int link_id, u8 key_index, bool pairwise,
+			 int link_id, u8 key_index,
+			 enum nl80211_key_type key_type,
 			 const u8 *mac_addr, struct key_params *params)
 {
 	struct wfwdl_wiphy_priv *priv = wiphy_priv(wiphy);
 	struct wfwdl *w = priv->w;
 	u8 ssid[32], bssid[ETH_ALEN];
 	u8 ssid_len;
+	bool pairwise = (key_type == NL80211_KEYTYPE_PAIRWISE);
 	int ret;
 
 	(void)wdev;
@@ -4631,11 +4633,13 @@ static int wfwdl_add_key(struct wiphy *wiphy, struct wireless_dev *wdev,
 }
 
 static int wfwdl_del_key(struct wiphy *wiphy, struct wireless_dev *wdev,
-			 int link_id, u8 key_index, bool pairwise,
+			 int link_id, u8 key_index,
+			 enum nl80211_key_type key_type,
 			 const u8 *mac_addr)
 {
 	struct wfwdl_wiphy_priv *priv = wiphy_priv(wiphy);
 	struct wfwdl *w = priv->w;
+	bool pairwise = (key_type == NL80211_KEYTYPE_PAIRWISE);
 	int ret;
 
 	(void)wdev;
