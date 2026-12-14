@@ -515,6 +515,33 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 	pinctrl-names = "default";
 	pinctrl-0 = <&usb_vbus_pins>;
 };
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&hall_pins>;
+
+		switch-hall {
+			label = "Hall Sensor";
+			gpios = <&pio 4 GPIO_ACTIVE_LOW>;
+			linux,code = <SW_LID>;
+			linux,input-type = <EV_SW>;
+			wakeup-source;
+		};
+	};
+
+	/*
+	 * Downstream mt6765.dts specifies 2.3V..3.2V and amar_row_lte.dts uses
+	 * vib_vol = <11> (3.0V). MT6357 ldo-vibr has discrete steps at 2.8V and
+	 * 3.0V with nothing between 3.0V and 3.3V, so cap max-microvolt at
+	 * 3.0V to avoid -EINVAL when regulator-haptic requests full magnitude.
+	 */
+	haptics {
+		compatible = "regulator-haptic";
+		haptic-supply = <&mt6357_vibr_reg>;
+		min-microvolt = <2300000>;
+		max-microvolt = <3000000>;
+	};
 };
 
 &cpu0 {
@@ -567,6 +594,43 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 		panel = <&panel>;
 		touchscreen-size-x = <800>;
 		touchscreen-size-y = <1280>;
+	};
+};
+
+&i2c1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c1_pins>;
+	clock-frequency = <400000>;
+	status = "okay";
+
+	light-sensor@53 {
+		compatible = "liteon,ltr578";
+		reg = <0x53>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&alsps_pins>;
+		interrupt-parent = <&pio>;
+		interrupts = <3 IRQ_TYPE_LEVEL_LOW>;
+		vdd-supply = <&mt6357_vio28_reg>;
+		vddio-supply = <&mt6357_vio18_reg>;
+		proximity-near-level = <320>;
+	};
+};
+
+&spi4 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi4_pins>;
+	mediatek,pad-select = <0>;
+	status = "okay";
+
+	accelerometer@0 {
+		compatible = "bosch,bma253";
+		reg = <0>;
+		spi-max-frequency = <4000000>;
+		vdd-supply = <&mt6357_vio28_reg>;
+		vddio-supply = <&mt6357_vio18_reg>;
+		mount-matrix = "0", "-1", "0",
+			       "-1", "0", "0",
+			       "0", "0", "-1";
 	};
 };
 
@@ -1016,6 +1080,40 @@ pmic@34 {
 		pins-rst {
 			pinmux = <PINMUX_GPIO172__FUNC_GPIO172>;
 			output-high;
+		};
+	};
+
+	i2c1_pins: i2c1-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO81__FUNC_SDA1>,
+				 <PINMUX_GPIO84__FUNC_SCL1>;
+			bias-pull-up;
+		};
+	};
+
+	spi4_pins: spi4-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO13__FUNC_SPI4_MI>,
+				 <PINMUX_GPIO14__FUNC_SPI4_CSB>,
+				 <PINMUX_GPIO15__FUNC_SPI4_MO>,
+				 <PINMUX_GPIO16__FUNC_SPI4_CLK>;
+			bias-disable;
+		};
+	};
+
+	alsps_pins: alsps-pins {
+		pins-irq {
+			pinmux = <PINMUX_GPIO3__FUNC_GPIO3>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+
+	hall_pins: hall-pins {
+		pins-hall {
+			pinmux = <PINMUX_GPIO4__FUNC_GPIO4>;
+			input-enable;
+			bias-pull-up;
 		};
 	};
 };
