@@ -665,6 +665,6 @@ static struct i2c_driver ltr578_driver = {
 };
 module_i2c_driver(ltr578_driver);
 
-MODULE_AUTHOR("Anaël Rosset <bakoubak85@gmail.com>")
+MODULE_AUTHOR("Anaël Rosset <bakoubak85@gmail.com>");
 MODULE_DESCRIPTION("Lite-On LTR-578 ambient light and proximity sensor driver");
 MODULE_LICENSE("GPL");
