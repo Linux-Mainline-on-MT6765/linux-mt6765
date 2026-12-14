@@ -880,12 +880,17 @@ struct wfwdl {
 	 */
 	bool associated;
 	bool conn_abort;
+	bool ch_active;
+	bool bss_active;
+	bool sta_active;
 	bool ps_enabled;
 	struct work_struct disconn_work;
 	u16 disconnect_reason;
 	bool disconnect_locally;
 	bool key_pairwise;
 	bool key_group;
+	u8 pairwise_key_id;
+	u8 group_key_id;
 	u8 default_key_id;
 	u8 auth_mode;
 	u8 enc_cipher;
@@ -1433,12 +1438,18 @@ static int wfwdl_tx_normal(struct wfwdl *w, u8 cid, u8 set_query,
 
 	seq = (seq_io && *seq_io) ? *seq_io : w->seq++;
 	spin_lock_bh(&w->cmd_ring_lock);
+	idx = rd(w, TX_CMD_CIDX) & (TX_RING_SZ - 1);
+	if (!(READ_ONCE(w->cmd_desc[idx].w1) & BIT(31))) {
+		spin_unlock_bh(&w->cmd_ring_lock);
+		pr_crit_ratelimited("WFWD: CMD ring busy idx=0x%x cid=0x%02x\n",
+				    idx, cid);
+		return -EBUSY;
+	}
+	next = (idx + 1) & (TX_RING_SZ - 1);
 	build_normal_header(w->cmd_buf, cid, seq, set_query, len);
 	if (payload_len)
 		memcpy(w->cmd_buf + 64, payload, payload_len);
 
-	idx = rd(w, TX_CMD_CIDX) & (TX_RING_SZ - 1);
-	next = (idx + 1) & (TX_RING_SZ - 1);
 	fill_txd(&w->cmd_desc[idx], w->cmd_buf_dma, len);
 	wmb();
 	wr(w, TX_CMD_CIDX, next);
@@ -1924,15 +1935,21 @@ static int wfwdl_send_cmd(struct wfwdl *w, u8 cid, const void *payload, u32 len)
 static int wfwdl_cmd_bss_activate(struct wfwdl *w, bool active)
 {
 	struct wfwdl_cmd_bss_activate cmd;
+	int ret;
 
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.bss_index = WFWD_BSS_INDEX;
 	cmd.active = active ? 1 : 0;
 	cmd.network_type = 0;	/* NETWORK_TYPE_AIS */
 	cmd.own_mac_index = 0;
-	memcpy(cmd.bss_mac, w->mac_addr, ETH_ALEN);
+	/* Vendor nicDeactivateNetwork() leaves aucBssMacAddr zeroed on active=0. */
+	if (active)
+		memcpy(cmd.bss_mac, w->mac_addr, ETH_ALEN);
 	cmd.bmc_wlan_index = WFWD_BMC_WLAN_INDEX;
-	return wfwdl_send_cmd(w, CMD_ID_BSS_ACTIVATE_CTRL, &cmd, sizeof(cmd));
+	ret = wfwdl_send_cmd(w, CMD_ID_BSS_ACTIVATE_CTRL, &cmd, sizeof(cmd));
+	if (!ret || !active)
+		WRITE_ONCE(w->bss_active, active && !ret);
+	return ret;
 }
 
 /* Vendor cnmChMngrRequestPrivilege(): tune the radio to the target channel
@@ -1943,6 +1960,7 @@ static int wfwdl_cmd_bss_activate(struct wfwdl *w, bool active)
 static int wfwdl_cmd_ch_privilege(struct wfwdl *w, u8 channel)
 {
 	struct wfwdl_cmd_ch_privilege cmd;
+	int ret;
 
 	if (!channel) {
 		pr_crit("WFWD: ch privilege skipped: no channel\n");
@@ -1962,9 +1980,11 @@ static int wfwdl_cmd_ch_privilege(struct wfwdl *w, u8 channel)
 	cmd.max_interval = AIS_JOIN_CH_REQUEST_INTERVAL;
 
 	reinit_completion(&w->conn.ch_wait);
-	if (wfwdl_send_cmd(w, CMD_ID_CH_PRIVILEGE, &cmd, sizeof(cmd)))
+	ret = wfwdl_send_cmd(w, CMD_ID_CH_PRIVILEGE, &cmd, sizeof(cmd));
+	if (ret)
 		return -EIO;
 
+	WRITE_ONCE(w->ch_active, true);
 	pr_crit("WFWD: ch privilege req chan=%u token=%u\n",
 		channel, cmd.token_id);
 	return 0;
@@ -1974,6 +1994,10 @@ static void wfwdl_cmd_ch_privilege_abort(struct wfwdl *w)
 {
 	struct wfwdl_cmd_ch_privilege cmd;
 	u8 chan = READ_ONCE(w->conn.channel);
+
+	if (!READ_ONCE(w->ch_active))
+		return;
+	WRITE_ONCE(w->ch_active, false);
 
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.bss_index = WFWD_BSS_INDEX;
@@ -2002,7 +2026,8 @@ static int wfwdl_conn_wait_ch(struct wfwdl *w)
  * ENUM_ENCRYPTION3_ENABLED (6) afterwards.
  */
 static int wfwdl_cmd_set_bss_info(struct wfwdl *w, const u8 *ssid, u8 ssid_len,
-				  const u8 *bssid, u8 channel, u8 enc_status)
+				  const u8 *bssid, u8 channel, u8 enc_status,
+				  bool connected)
 {
 	struct wfwdl_cmd_set_bss_info cmd;
 	u8 *rlm = cmd.rlm_param;
@@ -2012,27 +2037,28 @@ static int wfwdl_cmd_set_bss_info(struct wfwdl *w, const u8 *ssid, u8 ssid_len,
 	u8 ht_op_info1, auth_mode;
 
 	mutex_lock(&w->cmd_mutex);
-	ht = w->conn.ht;
-	ap_capab = w->conn.ap_capab;
-	ht_op_info1 = w->conn.ht_op_info1;
-	auth_mode = w->auth_mode;
+	ht = connected ? w->conn.ht : false;
+	ap_capab = connected ? w->conn.ap_capab : 0;
+	ht_op_info1 = connected ? w->conn.ht_op_info1 : 0;
+	auth_mode = connected ? w->auth_mode : AUTH_MODE_OPEN;
 	mutex_unlock(&w->cmd_mutex);
 
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.bss_index = WFWD_BSS_INDEX;
-	cmd.connection_state = 0;	/* MEDIA_STATE_CONNECTED */
+	cmd.connection_state = connected ? 0 : 1; /* CONNECTED / DISCONNECTED */
 	cmd.op_mode = 0;		/* OP_MODE_INFRASTRUCTURE */
 	cmd.ssid_len = min_t(u8, ssid_len, sizeof(cmd.ssid));
 	memcpy(cmd.ssid, ssid, cmd.ssid_len);
 	memcpy(cmd.bssid, bssid, ETH_ALEN);
 	cmd.rate_set = is_5g ? WFWD_RATE_SET_OFDM : WFWD_RATE_SET_ERP;
 	cmd.basic_rate_set = is_5g ? WFWD_BASIC_RATE_OFDM : WFWD_BASIC_RATE_CCK;
-	cmd.sta_rec_idx_ap = WFWD_STA_INDEX_AP;
+	cmd.sta_rec_idx_ap = connected ? WFWD_STA_INDEX_AP :
+					 WTBL_RESERVED_ENTRY;
 	cmd.fixed_rate_code = is_5g ? WFWD_RATE_OFDM_6M : WFWD_RATE_CCK_1M;
 	cmd.non_ht_phy_type = is_5g ? WFWD_PHY_TYPE_OFDM_INDEX :
 				      WFWD_PHY_TYPE_ERP_INDEX;
 	cmd.auth_mode = auth_mode;
-	cmd.enc_status = enc_status;
+	cmd.enc_status = connected ? enc_status : ENCRYPTION_DISABLED;
 	cmd.phy_type_set = is_5g ? WFWD_PHY_SET_802_11AN :
 				   WFWD_PHY_SET_802_11BGN;
 	cmd.bmc_wlan_index = WFWD_BMC_WLAN_INDEX;
@@ -2044,7 +2070,7 @@ static int wfwdl_cmd_set_bss_info(struct wfwdl *w, const u8 *ssid, u8 ssid_len,
 	 */
 	rlm[0] = WFWD_BSS_INDEX;
 	rlm[1] = is_5g ? CH_BAND_5G : CH_BAND_2G4;
-	rlm[2] = channel;
+	rlm[2] = channel ? channel : 1;
 	rlm[3] = 0;			/* CH_SCO_SCN / 20 MHz */
 	if (ht) {
 		/* HT20: honour AP HT operation info1 (SCO/STA channel width).
@@ -2123,18 +2149,29 @@ static int wfwdl_cmd_update_sta(struct wfwdl *w, const u8 *bssid,
 			ht_op_info1);
 	}
 
-	return wfwdl_send_cmd(w, CMD_ID_UPDATE_STA_RECORD, &cmd, sizeof(cmd));
+	int ret;
+
+	ret = wfwdl_send_cmd(w, CMD_ID_UPDATE_STA_RECORD, &cmd, sizeof(cmd));
+	if (!ret)
+		WRITE_ONCE(w->sta_active, true);
+	return ret;
 }
 
 static int wfwdl_cmd_remove_sta(struct wfwdl *w)
 {
 	struct wfwdl_cmd_remove_sta cmd;
+	int ret;
+
+	if (!READ_ONCE(w->sta_active))
+		return 0;
 
 	cmd.action = 0;
 	cmd.sta_index = WFWD_STA_INDEX_AP;
 	cmd.bss_index = WFWD_BSS_INDEX;
 	cmd.reserved = 0;
-	return wfwdl_send_cmd(w, CMD_ID_REMOVE_STA_RECORD, &cmd, sizeof(cmd));
+	ret = wfwdl_send_cmd(w, CMD_ID_REMOVE_STA_RECORD, &cmd, sizeof(cmd));
+	WRITE_ONCE(w->sta_active, false);
+	return ret;
 }
 
 /* add != 0 installs a key, otherwise the key entry is removed. */
@@ -2618,7 +2655,7 @@ static void wfwdl_conn_work(struct work_struct *work)
 	u8 ssid_len, channel, enc_absent, dtim, ps_profile;
 	u16 capability, status = 0, bcn_int, assoc_id = 0;
 	u32 len;
-	bool timedout = false, ch_requested = false;
+	bool timedout = false;
 	enum nl80211_timeout_reason reason = NL80211_TIMEOUT_AUTH;
 
 	if (!w->ndev)
@@ -2644,7 +2681,6 @@ static void wfwdl_conn_work(struct work_struct *work)
 		goto fail;
 	if (wfwdl_cmd_ch_privilege(w, channel))
 		goto fail;
-	ch_requested = true;
 	if (wfwdl_conn_wait_ch(w)) {
 		pr_crit("WFWD: ch privilege grant timeout chan=%u\n",
 			channel);
@@ -2653,7 +2689,7 @@ static void wfwdl_conn_work(struct work_struct *work)
 	if (READ_ONCE(w->conn_abort))
 		goto fail;
 	if (wfwdl_cmd_set_bss_info(w, ssid, ssid_len, bssid, channel,
-				   enc_absent) ||
+				   enc_absent, true) ||
 	    wfwdl_cmd_update_sta(w, bssid, 0, 0 /* STA_STATE_1 */))
 		goto fail;
 
@@ -2754,9 +2790,11 @@ static void wfwdl_conn_work(struct work_struct *work)
 		goto fail;
 	/* Refresh BSS RLM/protection now that AP HT operation/capability are known. */
 	if (wfwdl_cmd_set_bss_info(w, ssid, ssid_len, bssid, channel,
-				   enc_absent))
+				   enc_absent, true))
 		goto fail;
 
+	/* Release temporary JOIN channel privilege like gen4m aisFsmJoinComplete(). */
+	wfwdl_cmd_ch_privilege_abort(w);
 	wfwdl_cmd_indicate_pm_bss(w, true, assoc_id, bcn_int, dtim);
 	wfwdl_cmd_power_save_mode(w, ps_profile);
 	wfwdl_conn_finish(w, 0, false, reason);
@@ -2768,18 +2806,23 @@ fail:
 	/* Command/TX failures are local errors, not a successful association. */
 	if (!timedout && !status)
 		status = WLAN_STATUS_UNSPECIFIED_FAILURE;
-	if (ch_requested)
-		wfwdl_cmd_ch_privilege_abort(w);
+	if (READ_ONCE(w->sta_active))
+		wfwdl_cmd_set_bss_info(w, ssid, ssid_len, bssid, channel,
+				       ENCRYPTION_DISABLED, false);
 	wfwdl_cmd_remove_sta(w);
-	wfwdl_cmd_bss_activate(w, false);
+	if (READ_ONCE(w->bss_active))
+		wfwdl_cmd_bss_activate(w, false);
+	wfwdl_cmd_ch_privilege_abort(w);
 	wfwdl_conn_finish(w, status, timedout, reason);
 }
 
 static void wfwdl_disconn_work(struct work_struct *work)
 {
 	struct wfwdl *w = container_of(work, struct wfwdl, disconn_work);
+	u8 ssid[32], bssid[ETH_ALEN];
+	u8 ssid_len, channel, pw_id, grp_id;
 	u16 reason;
-	bool was_up, was_active, locally;
+	bool was_up, was_active, locally, had_pw, had_grp, sta_up, bss_up;
 
 	/* Wake any sleeping connect wait immediately so down/disconnect does not block. */
 	WRITE_ONCE(w->conn_abort, true);
@@ -2790,24 +2833,51 @@ static void wfwdl_disconn_work(struct work_struct *work)
 
 	mutex_lock(&w->cmd_mutex);
 	was_up = READ_ONCE(w->associated);
-	was_active = was_up || READ_ONCE(w->conn.state) != 0;
+	sta_up = READ_ONCE(w->sta_active);
+	bss_up = READ_ONCE(w->bss_active);
+	was_active = was_up || READ_ONCE(w->conn.state) != 0 ||
+		     sta_up || bss_up || READ_ONCE(w->ch_active);
 	WRITE_ONCE(w->associated, false);
 	reason = w->disconnect_reason;
 	locally = w->disconnect_locally;
 	WRITE_ONCE(w->conn.state, 0);
+	had_pw = READ_ONCE(w->key_pairwise);
+	had_grp = w->key_group;
+	pw_id = w->pairwise_key_id;
+	grp_id = w->group_key_id;
 	WRITE_ONCE(w->key_pairwise, false);
 	w->key_group = false;
+	memcpy(ssid, w->conn.ssid, sizeof(ssid));
+	ssid_len = w->conn.ssid_len;
+	memcpy(bssid, w->conn.bssid, ETH_ALEN);
+	channel = w->conn.channel;
 	mutex_unlock(&w->cmd_mutex);
 	if (!w->ndev)
 		return;
 
 	if (was_active) {
-		/* Release channel privilege, PM state, and STA/BSS records cleanly. */
-		wfwdl_cmd_ch_privilege_abort(w);
-		wfwdl_cmd_indicate_pm_bss(w, false, 0, 0, 0);
-		wfwdl_cmd_power_save_mode(w, WFWD_PSP_CAM);
+		/*
+		 * Tear down firmware state in strict reverse order: remove keys
+		 * while STA/BSS are still live, stop PM, mark BSS disconnected,
+		 * remove STA and deactivate BSS, then release any JOIN channel.
+		 */
+		if (sta_up && had_pw && pw_id < 4)
+			wfwdl_cmd_key(w, false, true, 0, pw_id, bssid,
+				      NULL, 0, NULL, 0);
+		if (bss_up && had_grp && grp_id < 4)
+			wfwdl_cmd_key(w, false, false, 0, grp_id, bssid,
+				      NULL, 0, NULL, 0);
+		if (was_up) {
+			wfwdl_cmd_indicate_pm_bss(w, false, 0, 0, 0);
+			wfwdl_cmd_power_save_mode(w, WFWD_PSP_CAM);
+			wfwdl_cmd_set_bss_info(w, ssid, ssid_len, bssid,
+					       channel, ENCRYPTION_DISABLED,
+					       false);
+		}
 		wfwdl_cmd_remove_sta(w);
-		wfwdl_cmd_bss_activate(w, false);
+		if (READ_ONCE(w->bss_active))
+			wfwdl_cmd_bss_activate(w, false);
+		wfwdl_cmd_ch_privilege_abort(w);
 	}
 	if (!was_up)
 		return;
@@ -5015,25 +5085,34 @@ static int wfwdl_add_key(struct wiphy *wiphy, struct wireless_dev *wdev,
 	if (wfwdl_map_cipher(params->cipher, &fw_cipher, &enc_enabled))
 		return -EOPNOTSUPP;
 
+	/* Vendor gen4m ignores BIP/IGTK (key_index >= 4) on key removal and
+	 * remaps/limits WTBL key slots to 0..3; avoid programming stale IGTK
+	 * slots into WFWD_BMC_WLAN_INDEX.
+	 */
+	if (params->cipher == WLAN_CIPHER_SUITE_AES_CMAC) {
+		pr_crit("WFWD: BIP key idx=%u ignored by FW path\n", key_index);
+		return 0;
+	}
+	if (key_index >= 4)
+		return -EINVAL;
+	if (!READ_ONCE(w->bss_active) || (pairwise && !READ_ONCE(w->sta_active)))
+		return -ENOLINK;
+
 	ret = wfwdl_cmd_key(w, true, pairwise, fw_cipher, key_index, mac_addr,
 			    params->key, params->key_len,
 			    params->seq, params->seq_len);
 	if (ret)
 		return ret;
 
-	if (params->cipher == WLAN_CIPHER_SUITE_AES_CMAC) {
-		pr_crit("WFWD: BIP key added idx=%u len=%d\n",
-			key_index, params->key_len);
-		return 0;
-	}
-
 	mutex_lock(&w->cmd_mutex);
 	if (pairwise) {
 		WRITE_ONCE(w->key_pairwise, true);
+		w->pairwise_key_id = key_index;
 		w->enc_cipher = fw_cipher;
 		w->enc_enabled = enc_enabled;
 	} else {
 		w->key_group = true;
+		w->group_key_id = key_index;
 		if (!w->enc_cipher) {
 			w->enc_cipher = fw_cipher;
 			w->enc_enabled = enc_enabled;
@@ -5048,7 +5127,7 @@ static int wfwdl_add_key(struct wiphy *wiphy, struct wireless_dev *wdev,
 
 	/* Once a key exists the firmware must encrypt/decrypt data frames. */
 	ret = wfwdl_cmd_set_bss_info(w, ssid, ssid_len, bssid, channel,
-				     enc_enabled);
+				     enc_enabled, true);
 	pr_crit("WFWD: key added idx=%u pairwise=%d cipher=0x%x len=%d\n",
 		key_index, pairwise, params->cipher, params->key_len);
 	return ret;
@@ -5062,26 +5141,37 @@ static int wfwdl_del_key(struct wiphy *wiphy, struct wireless_dev *wdev,
 	struct wfwdl_wiphy_priv *priv = wiphy_priv(wiphy);
 	struct wfwdl *w = priv->w;
 	bool pairwise = (key_type == NL80211_KEYTYPE_PAIRWISE);
-	u8 cipher;
-	int ret;
+	bool active, installed;
+	u8 bssid[ETH_ALEN];
 
 	(void)wdev;
 	if (link_id > 0)
 		return -EINVAL;
+	/* Vendor wlanoidSetRemoveKey() skips key_index >= 4 (BIP/IGTK). */
+	if (key_index >= 4)
+		return 0;
+
 	mutex_lock(&w->cmd_mutex);
-	cipher = w->enc_cipher ? w->enc_cipher : CIPHER_SUITE_CCMP;
-	mutex_unlock(&w->cmd_mutex);
-	ret = wfwdl_cmd_key(w, false, pairwise, cipher, key_index, mac_addr,
-			    NULL, 0, NULL, 0);
-	if (ret)
-		return ret;
-	mutex_lock(&w->cmd_mutex);
+	active = READ_ONCE(w->bss_active) &&
+		 (!pairwise || READ_ONCE(w->sta_active));
+	installed = pairwise ? READ_ONCE(w->key_pairwise) : w->key_group;
+	memcpy(bssid, w->conn.bssid, ETH_ALEN);
 	if (pairwise)
 		WRITE_ONCE(w->key_pairwise, false);
 	else
 		w->key_group = false;
 	mutex_unlock(&w->cmd_mutex);
-	return 0;
+
+	/*
+	 * Do not send CMD_ID_ADD_REMOVE_KEY after wfwdl_disconn_work() has
+	 * already torn down STA_RECORD / BSS: firmware asserts (SER 0x5) and
+	 * stalls the CMD ring if key removal touches a freed WTBL/BSS entry.
+	 */
+	if (!active || !installed)
+		return 0;
+
+	return wfwdl_cmd_key(w, false, pairwise, 0, key_index,
+			     mac_addr ? mac_addr : bssid, NULL, 0, NULL, 0);
 }
 
 static int wfwdl_set_default_key(struct wiphy *wiphy,
