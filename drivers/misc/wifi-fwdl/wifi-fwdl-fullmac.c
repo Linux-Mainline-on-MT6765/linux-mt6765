@@ -1426,6 +1426,7 @@ static int wfwdl_tx_mgmt_cmd(struct wfwdl *w, const u8 *frame, u32 len,
 static int wfwdl_tx_data_frame(struct wfwdl *w, const u8 *frame, u32 len,
 			       bool mgmt, bool protect, u16 *sn_out)
 {
+	unsigned long flags;
 	u32 idx, next, val;
 	dma_addr_t frame_dma;
 	u8 *txd;
@@ -1438,8 +1439,20 @@ static int wfwdl_tx_data_frame(struct wfwdl *w, const u8 *frame, u32 len,
 	if (len < 10 || len + TX_HDR_SZ > TX_DATA_BUF_SZ)
 		return -EINVAL;
 
+	if (wfwdl_ensure_driver_own(w))
+		return -EIO;
+
+	/*
+	 * We have to lock here because if 2 CPUs are trying to send a packet at the same time,
+	 * they would mutually erase their DMA descriptors breaking the firmware's submitting line.
+	 */
+	spin_lock_irqsave(&w->tx_data_lock, flags);
 	idx = rd(w, TX_DATA_CIDX) & (TX_DATA_SZ - 1);
 	next = (idx + 1) & (TX_DATA_SZ - 1);
+	if (!(READ_ONCE(w->data_tx_desc[idx].w1) & BIT(31))) {
+		spin_unlock_irqrestore(&w->tx_data_lock, flags);
+		return -EBUSY;
+	}
 	txd = w->data_tx_buf + idx * TX_DATA_BUF_SZ;
 	frame_dma = w->data_tx_buf_dma + idx * TX_DATA_BUF_SZ + TX_HDR_SZ;
 
@@ -1486,14 +1499,18 @@ static int wfwdl_tx_data_frame(struct wfwdl *w, const u8 *frame, u32 len,
 
 	for (i = 0; i < 2000; i++) {
 		val = rd(w, TX_DATA_DIDX) & (TX_DATA_SZ - 1);
-		rmb();
-		if (val == next && (w->data_tx_desc[idx].w1 & BIT(31)))
+		if (val == next && (READ_ONCE(w->data_tx_desc[idx].w1) & BIT(31))) {
+			dma_rmb();
+			spin_unlock_irqrestore(&w->tx_data_lock, flags);
 			return 0;
+		}
 		udelay(10);
 	}
+	val = READ_ONCE(w->data_tx_desc[idx].w1);
+	spin_unlock_irqrestore(&w->tx_data_lock, flags);
 
-	pr_crit("WFWD: data TX timeout len=%u didx=0x%x cidx=0x%x w1=0x%x\n",
-		len, val, next, w->data_tx_desc[idx].w1);
+	pr_crit("WFWD: data TX timeout len=%u cidx=0x%x w1=0x%x\n",
+		len, next, val);
 	return -ETIMEDOUT;
 }
 
