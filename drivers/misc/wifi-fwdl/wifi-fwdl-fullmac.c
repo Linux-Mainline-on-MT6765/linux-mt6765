@@ -180,23 +180,35 @@
 #define HW_CHNL_NUM_MAX_4G_5G		(255 - HW_CHNL_NUM_MAX_2G4)
 
 /* Normal command IDs and event IDs (wsys_cmd_handler_fw.h). */
-#define CMD_ID_BASIC_CONFIG	0x02
-#define CMD_ID_SCAN_REQ_V2	0x03
-#define CMD_ID_SCAN_CANCEL	0x1B
-#define CMD_ID_CH_PRIVILEGE	0x1C
-#define EVENT_ID_SCAN_DONE	0x0D
-#define EVENT_ID_CH_PRIVILEGE	0x10
-#define EVENT_ID_TX_DONE	0x0F
-#define EVENT_ID_ACTIVATE_STA	0x0C
-#define EVENT_ID_BSS_ABSENCE	0x11
-#define EVENT_ID_BSS_BEACON_TIMEOUT 0x13
-#define EVENT_ID_STA_PS_MODE	0x12
-#define EVENT_ID_CMD_NOT_FOUND	0xFD
+#define CMD_ID_BASIC_CONFIG		0x02
+#define CMD_ID_SCAN_REQ_V2		0x03
+#define CMD_ID_NIC_POWER_CTRL		0x04
+#define CMD_ID_POWER_SAVE_MODE		0x05
+#define CMD_ID_INDICATE_PM_BSS_CONNECTED 0x16
+#define CMD_ID_INDICATE_PM_BSS_ABORT	0x17
+#define CMD_ID_SCAN_CANCEL		0x1B
+#define CMD_ID_CH_PRIVILEGE		0x1C
+#define CMD_ID_GET_LINK_QUALITY		0x81
+#define EVENT_ID_NIC_CAPABILITY		0x01
+#define EVENT_ID_LINK_QUALITY		0x02
+#define EVENT_ID_SLEEPY_INFO		0x07
+#define EVENT_ID_SCAN_DONE		0x0D
+#define EVENT_ID_CH_PRIVILEGE		0x10
+#define EVENT_ID_TX_DONE		0x0F
+#define EVENT_ID_ACTIVATE_STA		0x0C
+#define EVENT_ID_BSS_ABSENCE		0x11
+#define EVENT_ID_STA_PS_MODE		0x12
+#define EVENT_ID_BSS_BEACON_TIMEOUT	0x13
+#define EVENT_ID_ROAMING_STATUS		0x18
+#define EVENT_ID_STA_AGING_TIMEOUT	0x19
+#define EVENT_ID_SEND_DEAUTH		0x1B
+#define EVENT_ID_CMD_NOT_FOUND		0xFD
 
 /* CMD_ID_CH_PRIVILEGE values (nic_cmd_event.h / wsys_cmd_handler_fw.h). */
 #define CH_ACTION_REQ		0
 #define CH_ACTION_ABORT		1
 #define CH_BAND_2G4		1
+#define CH_BAND_5G		2
 #define CH_SCO_SCN		0
 #define CH_REQ_TYPE_JOIN	0
 #define CH_DBDC_BAND_0		0
@@ -209,7 +221,9 @@
 #define SCAN_TYPE_ACTIVE	1
 #define SCAN_CHANNEL_FULL	0
 #define SCAN_SOURCE_NORMAL	BIT(0)
+#define SCAN_FUNC_RANDOM_MAC_EN	BIT(0)
 #define SCAN_FUNC_DBDC_DISABLE	BIT(1)
+#define SCAN_FUNC_RANDOM_SN_EN	BIT(4)
 #define SCAN_SSID_WILDCARD	BIT(0)
 #define SCAN_SSID_SPECIFIED_ONLY BIT(3)
 #define SCAN_CMD_SSID_NUM	4
@@ -371,13 +385,37 @@ struct wfwdl_cmd_ch_privilege {
 #define WFWD_BMC_WLAN_INDEX	5
 #define WTBL_RESERVED_ENTRY	255
 
-/* enum ENUM_PARAM_AUTH_MODE / ENUM_WEP_STATUS / CIPHER_SUITE_* from the
- * vendor headers.  WPA2-PSK + CCMP is what the target AP negotiates. */
+/*
+ * enum ENUM_PARAM_AUTH_MODE / ENUM_WEP_STATUS / CIPHER_SUITE_* from the
+ * vendor headers (wsys_cmd_handler_fw.h / privacy.h).
+ */
+#define AUTH_MODE_OPEN		0
+#define AUTH_MODE_SHARED	1
+#define AUTH_MODE_WPA		3
+#define AUTH_MODE_WPA_PSK	4
+#define AUTH_MODE_WPA2		6
 #define AUTH_MODE_WPA2_PSK	7
-/* ENUM_WEP_STATUS: CCMP key-absent is 7, CCMP enabled is 6. */
-#define ENCRYPTION_CCMP_KEY_ABSENT 7
+#define AUTH_MODE_WPA3_SAE	11
+
+#define ENCRYPTION_WEP_ENABLED	0
+#define ENCRYPTION_DISABLED	1
+#define ENCRYPTION_WEP_ABSENT	2
+#define ENCRYPTION_TKIP_ENABLED	4
+#define ENCRYPTION_TKIP_ABSENT	5
 #define ENCRYPTION_CCMP_ENABLED	6
+#define ENCRYPTION_CCMP_ABSENT	7
+
+#define CIPHER_SUITE_NONE	0
+#define CIPHER_SUITE_WEP40	1
+#define CIPHER_SUITE_TKIP	2
 #define CIPHER_SUITE_CCMP	4
+#define CIPHER_SUITE_WEP104	5
+#define CIPHER_SUITE_BIP	6
+
+/* Power save profiles (CMD_ID_POWER_SAVE_MODE). */
+#define WFWD_PSP_CAM		0
+#define WFWD_PSP_MAX		1
+#define WFWD_PSP_FAST		2
 
 /* HW_MAC_TX_DESC fields (nic_tx.h). */
 #define WFWD_PORT_LMAC		0
@@ -429,9 +467,17 @@ struct wfwdl_cmd_ch_privilege {
  * BASIC_RATE_SET_HR_DSSS_ERP also matches what firmware expects for an AP
  * with legacy CCK basic rates (we previously advertised only 11M).
  */
+#define WFWD_PHY_TYPE_ERP_INDEX		1
+#define WFWD_PHY_TYPE_OFDM_INDEX	3
+#define WFWD_PHY_SET_802_11BGN		0x13
+#define WFWD_PHY_SET_802_11AN		0x18
+
 #define WFWD_RATE_SET_ERP		0x3fff
+#define WFWD_RATE_SET_OFDM		0x3fc0
 #define WFWD_BASIC_RATE_CCK		0x000f	/* 1/2/5.5/11M basic */
+#define WFWD_BASIC_RATE_OFDM		0x0540	/* 6/12/24M basic */
 #define WFWD_RATE_CCK_1M		0x0000	/* RATE_CCK_1M_LONG */
+#define WFWD_RATE_OFDM_6M		0x004b	/* TX_MODE_OFDM | PHY_RATE_6M */
 /* HW_MAC_TX_DESC fixed-rate fields.  Vendor nic_txd_v1_compose() sets
  * FIXED_RATE in ucPowerOffset and writes DW6 as u2AntID + u2FixedRate;
  * bit15 of u2FixedRate selects CR mode and must stay clear for DESC mode.
@@ -648,6 +694,32 @@ struct wfwdl_cmd_default_key {
 	u8 multicast;
 };
 
+/* struct CMD_PS_PROFILE, nic_cmd_event.h:1497 (4 bytes). */
+struct wfwdl_cmd_ps_profile {
+	u8 bss_index;
+	u8 ps_profile;
+	u8 reserved[2];
+};
+
+/* struct CMD_INDICATE_PM_BSS_CONNECTED, wsys_cmd_handler_fw.h:979 (12 bytes). */
+struct wfwdl_cmd_pm_bss_conn {
+	u8 bss_index;
+	u8 dtim_period;
+	u16 assoc_id;
+	u16 beacon_interval;
+	u16 atim_window;
+	u8 uapsd_conn;
+	u8 bmp_delivery_ac;
+	u8 bmp_trigger_ac;
+	u8 reserved;
+};
+
+/* struct CMD_INDICATE_PM_BSS_ABORT, wsys_cmd_handler_fw.h:991 (4 bytes). */
+struct wfwdl_cmd_pm_bss_abort {
+	u8 bss_index;
+	u8 reserved[3];
+};
+
 struct wfwdl_netdev_priv {
 	struct wfwdl *w;
 	struct wireless_dev wdev;
@@ -661,6 +733,8 @@ struct wfwdl_rx_info {
 	u16 len;
 	u8 chan;
 	u8 sec_mode;
+	s8 rssi;
+	bool has_rssi;
 	bool fcs_error;
 	bool icv_error;
 	bool hdr_translated;
@@ -688,6 +762,8 @@ struct wfwdl {
 	 * CMD-ring MMPDUs.  MMPDU TX can run from mac80211 softirq context.
 	 */
 	spinlock_t cmd_ring_lock;
+	/* Serializes TX DATA ring 0 slot allocation and CIDX updates. */
+	spinlock_t tx_data_lock;
 	struct fwdl_rxd *rx_desc;
 	dma_addr_t rx_desc_dma;
 	u8 *rx_buf[RX_EVT_SZ];
@@ -736,6 +812,8 @@ struct wfwdl {
 	struct ieee80211_scan_request *softmac_hw_scan_req;
 #endif
 	u8 mac_addr[ETH_ALEN];
+	u8 fw_mac_addr[ETH_ALEN];
+	bool fw_mac_valid;
 	u8 seq;
 	atomic_t mgmt_sn;
 	bool fw_ready;
@@ -801,11 +879,22 @@ struct wfwdl {
 	 * does not see -EBUSY; it is the link-up flag the TX path needs.
 	 */
 	bool associated;
+	bool conn_abort;
+	bool ps_enabled;
 	struct work_struct disconn_work;
 	u16 disconnect_reason;
+	bool disconnect_locally;
 	bool key_pairwise;
 	bool key_group;
 	u8 default_key_id;
+	u8 auth_mode;
+	u8 enc_cipher;
+	u8 enc_absent;
+	u8 enc_enabled;
+	u8 dtim_period;
+	u16 beacon_interval;
+	s8 last_rssi;
+	unsigned long last_rx_jiffies;
 };
 
 static inline u32 rd(struct wfwdl *w, u32 off)
@@ -874,70 +963,78 @@ static void build_normal_header(u8 *buf, u8 cid, u8 seq, u8 set_query,
 static void fill_txd(struct fwdl_txd *d, dma_addr_t pa, u32 len)
 {
 	d->sdptr0 = lower_32_bits(pa);
-	d->w1 = ((len & 0x3fff) << 16) | BIT(30); /* SDLen0, LastSec0 */
 	d->sdptr1 = 0;
 	d->ext0 = (upper_32_bits(pa) & 0xf);
 	d->ext1 = 0;
-	d->w1 &= ~BIT(31);	/* DMADONE is cleared by host */
+	/* Publish address/extension fields before handing ownership (DMADONE=0) to PDMA. */
+	dma_wmb();
+	WRITE_ONCE(d->w1, ((len & 0x3fff) << 16) | BIT(30)); /* SDLen0, LastSec0 */
 }
 
 static void fill_rxd(struct fwdl_rxd *d, dma_addr_t pa, u32 len)
 {
 	d->sdptr0 = lower_32_bits(pa);
-	d->w1 = ((len & 0x3fff) << 16) | BIT(30);
 	/* Vendor kal_pdma.c stores DMA bits 32..35 in SDPtr1 for RX too.
 	 * Leaving this zero breaks buffers allocated above 4 GiB.
 	 */
 	d->sdptr1 = upper_32_bits(pa) & 0xf;
 	d->rxinfo = 0;
-	d->w1 &= ~BIT(31);
+	/* Clear DMADONE in a single write after programming buffer address. */
+	dma_wmb();
+	WRITE_ONCE(d->w1, ((len & 0x3fff) << 16) | BIT(30));
+}
+
+static inline s8 wfwdl_rcpi_to_dbm(u8 rcpi)
+{
+	if (rcpi > 220)
+		rcpi = 220;
+	return (s8)((rcpi >> 1) - 110);
 }
 
 static bool wfwdl_dbg_tick(u32 *cnt);
 
 /* The offset calculation mirrors nic_rxd_v1_fill_rfb(): 16-byte base RXD,
  * optional groups 4/1/2/3, then the 2-byte header-offset hint.
+ * Also extracts RCPI0 from HW_MAC_RX_STS_GROUP_3 (u4RxVector[3][7:0]) when present.
  */
-static u16 wfwdl_rx_frame_off(const u8 *buf)
+static int wfwdl_rx_parse_prefix(const u8 *buf, u16 rx_len,
+				 struct wfwdl_rx_info *ri)
 {
-	u16 pt = buf[2] | (buf[3] << 8);
-	u16 group_vld = (pt & RX_STATUS_GROUP_VLD_MASK) >>
-			RX_STATUS_GROUP_VLD_SHIFT;
-	u16 off = 16;
-
-	if (group_vld & BIT(3))
-		off += 16;	/* group 4 (HDR_TRAN) */
-	if (group_vld & BIT(0))
-		off += 16;	/* group 1 */
-	if (group_vld & BIT(1))
-		off += 8;	/* group 2 */
-	if (group_vld & BIT(2))
-		off += 24;	/* group 3 */
-	if (buf[6] & RX_STATUS_HEADER_OFFSET)
-		off += 2;
-	return off;
-}
-
-/* Decode the CONNAC RXD prefix and copy the payload into an aligned buffer. */
-static int wfwdl_copy_rx_frame(const u8 *buf, u16 rx_len, u8 *frame,
-			       u32 frame_max, struct wfwdl_rx_info *ri)
-{
-	u16 status;
+	u16 status, off = 16;
 
 	if (rx_len < 16)
 		return -EINVAL;
+
 	memset(ri, 0, sizeof(*ri));
 	ri->pkt_type = buf[2] | (buf[3] << 8);
 	ri->group_vld = (ri->pkt_type & RX_STATUS_GROUP_VLD_MASK) >>
 			RX_STATUS_GROUP_VLD_SHIFT;
-	ri->off = wfwdl_rx_frame_off(buf);
-	if (ri->off >= rx_len)
+
+	if (ri->group_vld & BIT(3))
+		off += 16;	/* group 4 (HDR_TRAN) */
+	if (ri->group_vld & BIT(0))
+		off += 16;	/* group 1 */
+	if (ri->group_vld & BIT(1))
+		off += 8;	/* group 2 */
+	if (ri->group_vld & BIT(2)) {
+		if (off + 24 <= rx_len) {
+			/* HW_MAC_RX_STS_GROUP_3: u4RxVector[3] byte +12 holds RCPI0. */
+			u8 rcpi = buf[off + 12];
+
+			if (rcpi) {
+				ri->rssi = wfwdl_rcpi_to_dbm(rcpi);
+				ri->has_rssi = true;
+			}
+		}
+		off += 24;	/* group 3 */
+	}
+	if (buf[6] & RX_STATUS_HEADER_OFFSET)
+		off += 2;
+	if (off >= rx_len)
 		return -EINVAL;
 
-	ri->len = rx_len - ri->off;
-	if (ri->len < 1 || ri->len > frame_max)
-		return -EINVAL;
-
+	ri->off = off;
+	ri->len = rx_len - off;
 	ri->chan = buf[5];
 	if (ri->chan > HW_CHNL_NUM_MAX_4G_5G)
 		ri->chan -= HW_CHNL_NUM_MAX_4G_5G;
@@ -946,6 +1043,27 @@ static int wfwdl_copy_rx_frame(const u8 *buf, u16 rx_len, u8 *frame,
 	status = buf[10] | (buf[11] << 8);
 	ri->fcs_error = !!(status & RX_STATUS_FCS_ERROR);
 	ri->icv_error = !!(status & RX_STATUS_FLAG_ICV_ERROR);
+	return 0;
+}
+
+static u16 wfwdl_rx_frame_off(const u8 *buf)
+{
+	struct wfwdl_rx_info ri;
+
+	if (wfwdl_rx_parse_prefix(buf, U16_MAX, &ri))
+		return 16;
+	return ri.off;
+}
+
+/* Decode the CONNAC RXD prefix and copy the payload into an aligned buffer. */
+static int wfwdl_copy_rx_frame(const u8 *buf, u16 rx_len, u8 *frame,
+			       u32 frame_max, struct wfwdl_rx_info *ri)
+{
+	if (wfwdl_rx_parse_prefix(buf, rx_len, ri))
+		return -EINVAL;
+	if (ri->len < 1 || ri->len > frame_max)
+		return -EINVAL;
+
 	memcpy(frame, buf + ri->off, ri->len);
 	return 0;
 }
@@ -1124,6 +1242,25 @@ static int wfwdl_set_driver_own(struct wfwdl *w)
 	return -ETIMEDOUT;
 }
 
+/* Reclaim driver LP ownership and clear PDMA sleep-protect if firmware/LP
+ * toggled it behind the host's back.  Fast path is a single MMIO read.
+ */
+static int wfwdl_ensure_driver_own(struct wfwdl *w)
+{
+	u32 slp;
+
+	if (unlikely(rd(w, CONN_HIF_ON_LPCTL) & LPCTL_HOST_SET_OWN)) {
+		int ret = wfwdl_set_driver_own(w);
+
+		if (ret)
+			return ret;
+	}
+	slp = rd(w, WPDMA_SLP_PROT);
+	if (unlikely(slp & BIT(0)))
+		wr(w, WPDMA_SLP_PROT, slp & ~BIT(0));
+	return 0;
+}
+
 static int wfwdl_pdma_setup(struct wfwdl *w)
 {
 	dma_addr_t txdma, rxdma;
@@ -1264,9 +1401,10 @@ static int wfwdl_tx(struct wfwdl *w, u8 cid, u8 pkt_ft, u16 pq_id,
 
 	for (i = 0; i < 2000; i++) {
 		val = rd(w, TX_FWDL_DIDX) & (TX_RING_SZ - 1);
-		rmb();
-		if (val == next && (w->tx_desc[idx].w1 & BIT(31)))
+		if (val == next && (READ_ONCE(w->tx_desc[idx].w1) & BIT(31))) {
+			dma_rmb();
 			return 0;
+		}
 		udelay(10);
 	}
 
@@ -1290,6 +1428,9 @@ static int wfwdl_tx_normal(struct wfwdl *w, u8 cid, u8 set_query,
 	if (len > CMD_PKT_BUF_SZ)
 		return -EINVAL;
 
+	if (wfwdl_ensure_driver_own(w))
+		return -EIO;
+
 	seq = (seq_io && *seq_io) ? *seq_io : w->seq++;
 	spin_lock_bh(&w->cmd_ring_lock);
 	build_normal_header(w->cmd_buf, cid, seq, set_query, len);
@@ -1304,8 +1445,8 @@ static int wfwdl_tx_normal(struct wfwdl *w, u8 cid, u8 set_query,
 
 	for (i = 0; i < 2000; i++) {
 		val = rd(w, TX_CMD_DIDX) & (TX_RING_SZ - 1);
-		rmb();
-		if (val == next && (w->cmd_desc[idx].w1 & BIT(31))) {
+		if (val == next && (READ_ONCE(w->cmd_desc[idx].w1) & BIT(31))) {
+			dma_rmb();
 			if (seq_io)
 				*seq_io = seq;
 			spin_unlock_bh(&w->cmd_ring_lock);
@@ -1338,6 +1479,9 @@ static int wfwdl_tx_mgmt_cmd(struct wfwdl *w, const u8 *frame, u32 len,
 
 	if (len < 10 || len + TX_MAC_TXD_SZ > CMD_PKT_BUF_SZ)
 		return -EINVAL;
+
+	if (wfwdl_ensure_driver_own(w))
+		return -EIO;
 
 	memcpy(frame_dbg, frame, min_t(u32, len, sizeof(frame_dbg)));
 
@@ -1379,7 +1523,11 @@ static int wfwdl_tx_mgmt_cmd(struct wfwdl *w, const u8 *frame, u32 len,
 		 (((fc & IEEE80211_FCTL_FTYPE) >> 2) << 4);
 	txd[11] |= WFWD_TXD_FIXED_RATE;
 	put_le16(txd + 24, 0);
-	put_le16(txd + 26, WFWD_RATE_CCK_1M & ~WFWD_TXD_FIXED_RATE_MODE_CR);
+	/* 5 GHz radios reject CCK 1M; use OFDM 6M above channel 14. */
+	put_le16(txd + 26,
+		 ((READ_ONCE(w->conn.channel) > HW_CHNL_NUM_MAX_2G4) ?
+		  WFWD_RATE_OFDM_6M : WFWD_RATE_CCK_1M) &
+		 ~WFWD_TXD_FIXED_RATE_MODE_CR);
 	sn = atomic_inc_return(&w->mgmt_sn) & WFWD_TX_SN_MASK;
 	put_le16(txd + 14, WFWD_TX_SN_VALID | sn);
 	if (sn_out)
@@ -1396,8 +1544,8 @@ static int wfwdl_tx_mgmt_cmd(struct wfwdl *w, const u8 *frame, u32 len,
 
 	for (i = 0; i < 2000; i++) {
 		val = rd(w, TX_CMD_DIDX) & (TX_RING_SZ - 1);
-		rmb();
-		if (val == next && (w->cmd_desc[idx].w1 & BIT(31))) {
+		if (val == next && (READ_ONCE(w->cmd_desc[idx].w1) & BIT(31))) {
+			dma_rmb();
 			if (wfwdl_dbg_tick(&dbg_tx))
 				pr_crit("WFWD: mgmt CMD TX idx=%u fc=0x%04x "
 					"len=%u protect=%d sn=%u "
@@ -1559,8 +1707,9 @@ static int wfwdl_wait_event(struct wfwdl *w, u8 seq, u8 eid, u8 *status)
 
 		if (pending) {
 			next = (cidx + 1) & (RX_EVT_SZ - 1);
-			rmb();
-			if (w->rx_desc[next].w1 & BIT(31)) {
+			if (READ_ONCE(w->rx_desc[next].w1) & BIT(31)) {
+				/* Order DMADONE before reading RX buffer. */
+				dma_rmb();
 				ev = w->rx_buf[next];
 				if (ev[20] != eid || ev[21] != seq) {
 					pr_crit("WFWD: bad event eid=%u/%u seq=%u/%u\n",
@@ -1669,12 +1818,29 @@ static int wfwdl_send_scan_request(struct wfwdl *w,
 	cmd->func_mask = SCAN_FUNC_DBDC_DISABLE;
 	cmd->source_mask = SCAN_SOURCE_NORMAL;
 	memset(cmd->bssid, 0xff, ETH_ALEN);
+	if (req->flags & NL80211_SCAN_FLAG_RANDOM_ADDR) {
+		cmd->func_mask |= SCAN_FUNC_RANDOM_MAC_EN |
+				  SCAN_FUNC_RANDOM_SN_EN;
+		memcpy(cmd->random_mac, req->mac_addr, ETH_ALEN);
+	}
 	if (req->n_ssids > 0 && req->ssids[0].ssid_len > 0) {
+		u32 j;
+
 		cmd->ssid_type = SCAN_SSID_SPECIFIED_ONLY;
-		cmd->ssid_num = 1;
-		cmd->ssid[0].len = req->ssids[0].ssid_len;
-		memcpy(cmd->ssid[0].ssid, req->ssids[0].ssid,
-		       req->ssids[0].ssid_len);
+		cmd->ssid_num = 0;
+		for (j = 0; j < req->n_ssids && cmd->ssid_num < SCAN_CMD_SSID_NUM; j++) {
+			if (!req->ssids[j].ssid_len) {
+				cmd->ssid_type |= SCAN_SSID_WILDCARD;
+				continue;
+			}
+			cmd->ssid[cmd->ssid_num].len =
+				min_t(u32, req->ssids[j].ssid_len,
+				      sizeof(cmd->ssid[0].ssid));
+			memcpy(cmd->ssid[cmd->ssid_num].ssid,
+			       req->ssids[j].ssid,
+			       cmd->ssid[cmd->ssid_num].len);
+			cmd->ssid_num++;
+		}
 	} else {
 		cmd->ssid_type = SCAN_SSID_WILDCARD;
 	}
@@ -1789,7 +1955,7 @@ static int wfwdl_cmd_ch_privilege(struct wfwdl *w, u8 channel)
 	cmd.action = CH_ACTION_REQ;
 	cmd.primary_channel = channel;
 	cmd.rf_sco = CH_SCO_SCN;
-	cmd.rf_band = CH_BAND_2G4;
+	cmd.rf_band = (channel > HW_CHNL_NUM_MAX_2G4) ? CH_BAND_5G : CH_BAND_2G4;
 	cmd.rf_channel_width = 0;	/* CW_20_40MHZ */
 	cmd.req_type = CH_REQ_TYPE_JOIN;
 	cmd.dbdc_band = CH_DBDC_BAND_0;
@@ -1807,14 +1973,16 @@ static int wfwdl_cmd_ch_privilege(struct wfwdl *w, u8 channel)
 static void wfwdl_cmd_ch_privilege_abort(struct wfwdl *w)
 {
 	struct wfwdl_cmd_ch_privilege cmd;
+	u8 chan = READ_ONCE(w->conn.channel);
 
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.bss_index = WFWD_BSS_INDEX;
 	cmd.token_id = 1;
 	cmd.action = CH_ACTION_ABORT;
-	cmd.primary_channel = w->conn.channel ? w->conn.channel : 1;
+	cmd.primary_channel = chan ? chan : 1;
 	cmd.rf_sco = CH_SCO_SCN;
-	cmd.rf_band = CH_BAND_2G4;
+	cmd.rf_band = (cmd.primary_channel > HW_CHNL_NUM_MAX_2G4) ?
+		      CH_BAND_5G : CH_BAND_2G4;
 	cmd.req_type = CH_REQ_TYPE_JOIN;
 	cmd.dbdc_band = CH_DBDC_BAND_0;
 	if (!wfwdl_send_cmd(w, CMD_ID_CH_PRIVILEGE, &cmd, sizeof(cmd)))
@@ -1838,14 +2006,16 @@ static int wfwdl_cmd_set_bss_info(struct wfwdl *w, const u8 *ssid, u8 ssid_len,
 {
 	struct wfwdl_cmd_set_bss_info cmd;
 	u8 *rlm = cmd.rlm_param;
+	bool is_5g = (channel > HW_CHNL_NUM_MAX_2G4);
 	bool ht;
 	u16 ap_capab;
-	u8 ht_op_info1;
+	u8 ht_op_info1, auth_mode;
 
 	mutex_lock(&w->cmd_mutex);
 	ht = w->conn.ht;
 	ap_capab = w->conn.ap_capab;
 	ht_op_info1 = w->conn.ht_op_info1;
+	auth_mode = w->auth_mode;
 	mutex_unlock(&w->cmd_mutex);
 
 	memset(&cmd, 0, sizeof(cmd));
@@ -1855,14 +2025,16 @@ static int wfwdl_cmd_set_bss_info(struct wfwdl *w, const u8 *ssid, u8 ssid_len,
 	cmd.ssid_len = min_t(u8, ssid_len, sizeof(cmd.ssid));
 	memcpy(cmd.ssid, ssid, cmd.ssid_len);
 	memcpy(cmd.bssid, bssid, ETH_ALEN);
-	cmd.rate_set = WFWD_RATE_SET_ERP;	/* CCK + OFDM data rates */
-	cmd.basic_rate_set = WFWD_BASIC_RATE_CCK;
-	cmd.fixed_rate_code = WFWD_RATE_CCK_1M;
+	cmd.rate_set = is_5g ? WFWD_RATE_SET_OFDM : WFWD_RATE_SET_ERP;
+	cmd.basic_rate_set = is_5g ? WFWD_BASIC_RATE_OFDM : WFWD_BASIC_RATE_CCK;
 	cmd.sta_rec_idx_ap = WFWD_STA_INDEX_AP;
-	cmd.non_ht_phy_type = 1;	/* PHY_TYPE_ERP_INDEX: BGN uses short slot */
-	cmd.auth_mode = AUTH_MODE_WPA2_PSK;
+	cmd.fixed_rate_code = is_5g ? WFWD_RATE_OFDM_6M : WFWD_RATE_CCK_1M;
+	cmd.non_ht_phy_type = is_5g ? WFWD_PHY_TYPE_OFDM_INDEX :
+				      WFWD_PHY_TYPE_ERP_INDEX;
+	cmd.auth_mode = auth_mode;
 	cmd.enc_status = enc_status;
-	cmd.phy_type_set = 0x13;	/* PHY_TYPE_SET_802_11BGN */
+	cmd.phy_type_set = is_5g ? WFWD_PHY_SET_802_11AN :
+				   WFWD_PHY_SET_802_11BGN;
 	cmd.bmc_wlan_index = WFWD_BMC_WLAN_INDEX;
 	cmd.nss = 1;
 
@@ -1871,7 +2043,7 @@ static int wfwdl_cmd_set_bss_info(struct wfwdl *w, const u8 *ssid, u8 ssid_len,
 	 * zero-filled blob leaves band/channel/NSS unset in firmware.
 	 */
 	rlm[0] = WFWD_BSS_INDEX;
-	rlm[1] = 1;			/* ENUM_BAND_2G4 */
+	rlm[1] = is_5g ? CH_BAND_5G : CH_BAND_2G4;
 	rlm[2] = channel;
 	rlm[3] = 0;			/* CH_SCO_SCN / 20 MHz */
 	if (ht) {
@@ -1881,8 +2053,8 @@ static int wfwdl_cmd_set_bss_info(struct wfwdl *w, const u8 *ssid, u8 ssid_len,
 		rlm[12] = ht_op_info1 & ~WFWD_HT_OP_INFO1_STA_CHNL_WIDTH;
 		rlm[12] &= ~WFWD_HT_OP_INFO1_SCO;
 	}
-	rlm[13] = ap_capab & WLAN_CAPABILITY_SHORT_PREAMBLE ? 1 : 0;
-	rlm[14] = ap_capab & WLAN_CAPABILITY_SHORT_SLOT_TIME ? 1 : 0;
+	rlm[13] = (!is_5g && (ap_capab & WLAN_CAPABILITY_SHORT_PREAMBLE)) ? 1 : 0;
+	rlm[14] = (is_5g || (ap_capab & WLAN_CAPABILITY_SHORT_SLOT_TIME)) ? 1 : 0;
 	rlm[20] = 1;			/* ucTxNss */
 	rlm[21] = 1;			/* ucRxNss */
 
@@ -1893,6 +2065,7 @@ static int wfwdl_cmd_update_sta(struct wfwdl *w, const u8 *bssid,
 				u16 assoc_id, u8 state)
 {
 	struct wfwdl_cmd_update_sta cmd;
+	bool is_5g = (READ_ONCE(w->conn.channel) > HW_CHNL_NUM_MAX_2G4);
 	bool ht;
 	u16 ht_cap_info;
 	u8 ht_ampdu_param;
@@ -1919,10 +2092,11 @@ static int wfwdl_cmd_update_sta(struct wfwdl *w, const u8 *bssid,
 	memcpy(cmd.mac, bssid, ETH_ALEN);
 	cmd.assoc_id = assoc_id;
 	cmd.bss_index = WFWD_BSS_INDEX;
-	cmd.desired_phy_type = 0x13;	/* PHY_TYPE_SET_802_11BGN */
-	cmd.desired_rate_set = WFWD_RATE_SET_ERP;
-	cmd.basic_rate_set = WFWD_BASIC_RATE_CCK;
-	cmd.fixed_rate_code = WFWD_RATE_CCK_1M;
+	cmd.desired_phy_type = is_5g ? WFWD_PHY_SET_802_11AN :
+				       WFWD_PHY_SET_802_11BGN;
+	cmd.desired_rate_set = is_5g ? WFWD_RATE_SET_OFDM : WFWD_RATE_SET_ERP;
+	cmd.basic_rate_set = is_5g ? WFWD_BASIC_RATE_OFDM : WFWD_BASIC_RATE_CCK;
+	cmd.fixed_rate_code = is_5g ? WFWD_RATE_OFDM_6M : WFWD_RATE_CCK_1M;
 	cmd.sta_state = state;		/* STA_STATE_2/3 */
 	cmd.wlan_index = WFWD_WLAN_INDEX;
 	cmd.bmc_wlan_index = WTBL_RESERVED_ENTRY;
@@ -1964,7 +2138,7 @@ static int wfwdl_cmd_remove_sta(struct wfwdl *w)
 }
 
 /* add != 0 installs a key, otherwise the key entry is removed. */
-static int wfwdl_cmd_key(struct wfwdl *w, bool add, bool pairwise,
+static int wfwdl_cmd_key(struct wfwdl *w, bool add, bool pairwise, u8 cipher,
 			 u8 key_index, const u8 *peer, const u8 *key,
 			 u8 key_len, const u8 *seq, u8 seq_len)
 {
@@ -1978,7 +2152,7 @@ static int wfwdl_cmd_key(struct wfwdl *w, bool add, bool pairwise,
 	if (peer)
 		memcpy(cmd.peer, peer, ETH_ALEN);
 	cmd.bss_index = WFWD_BSS_INDEX;
-	cmd.algorithm = CIPHER_SUITE_CCMP;
+	cmd.algorithm = cipher;
 	cmd.key_id = key_index;
 	cmd.key_len = min_t(u8, key_len, sizeof(cmd.key));
 	cmd.wlan_index = pairwise ? WFWD_WLAN_INDEX : WFWD_BMC_WLAN_INDEX;
@@ -1987,6 +2161,39 @@ static int wfwdl_cmd_key(struct wfwdl *w, bool add, bool pairwise,
 	if (seq)
 		memcpy(cmd.rsc, seq, min_t(u8, seq_len, sizeof(cmd.rsc)));
 	return wfwdl_send_cmd(w, CMD_ID_ADD_REMOVE_KEY, &cmd, sizeof(cmd));
+}
+
+static int wfwdl_cmd_power_save_mode(struct wfwdl *w, u8 ps_profile)
+{
+	struct wfwdl_cmd_ps_profile cmd = {
+		.bss_index = WFWD_BSS_INDEX,
+		.ps_profile = ps_profile,
+	};
+
+	return wfwdl_send_cmd(w, CMD_ID_POWER_SAVE_MODE, &cmd, sizeof(cmd));
+}
+
+static int wfwdl_cmd_indicate_pm_bss(struct wfwdl *w, bool connected,
+				     u16 assoc_id, u16 bcn_int, u8 dtim)
+{
+	if (connected) {
+		struct wfwdl_cmd_pm_bss_conn cmd = {
+			.bss_index = WFWD_BSS_INDEX,
+			.dtim_period = dtim ? dtim : 1,
+			.assoc_id = assoc_id,
+			.beacon_interval = bcn_int ? bcn_int : 100,
+		};
+
+		return wfwdl_send_cmd(w, CMD_ID_INDICATE_PM_BSS_CONNECTED,
+				      &cmd, sizeof(cmd));
+	} else {
+		struct wfwdl_cmd_pm_bss_abort cmd = {
+			.bss_index = WFWD_BSS_INDEX,
+		};
+
+		return wfwdl_send_cmd(w, CMD_ID_INDICATE_PM_BSS_ABORT,
+				      &cmd, sizeof(cmd));
+	}
 }
 
 static int wfwdl_cmd_default_key(struct wfwdl *w, u8 key_index, bool multicast)
@@ -2040,9 +2247,12 @@ static u32 wfwdl_build_auth(u8 *buf, const u8 *bssid, const u8 *sa,
  * "auth-specific firmware/WTBL state is blocking us".
  */
 static u32 wfwdl_build_probe_req(u8 *buf, const u8 *bssid, const u8 *sa,
-				 const u8 *ssid, u8 ssid_len)
+				 const u8 *ssid, u8 ssid_len, u8 channel)
 {
-	static const u8 rates[] = { 0x82, 0x84, 0x8b, 0x96, 0x24, 0x30, 0x48, 0x6c };
+	static const u8 rates_2g[] = { 0x82, 0x84, 0x8b, 0x96, 0x24, 0x30, 0x48, 0x6c };
+	static const u8 rates_5g[] = { 0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c };
+	const u8 *rates = (channel > HW_CHNL_NUM_MAX_2G4) ? rates_5g : rates_2g;
+	size_t rates_len = sizeof(rates_2g);
 	u8 *p = buf + MGMT_HDR_LEN;
 
 	/* Address 1 of a Probe Request may be the target BSSID.  Keep it
@@ -2057,9 +2267,9 @@ static u32 wfwdl_build_probe_req(u8 *buf, const u8 *bssid, const u8 *sa,
 	memcpy(p + 2, ssid, ssid_len);
 	p += 2 + ssid_len;
 	p[0] = WLAN_EID_SUPP_RATES;
-	p[1] = sizeof(rates);
-	memcpy(p + 2, rates, sizeof(rates));
-	p += 2 + sizeof(rates);
+	p[1] = rates_len;
+	memcpy(p + 2, rates, rates_len);
+	p += 2 + rates_len;
 	return p - buf;
 }
 
@@ -2109,14 +2319,18 @@ static u32 wfwdl_build_arp_probe(u8 *buf, const u8 *sa, const u8 *da)
  */
 static u32 wfwdl_build_assoc_req(u8 *buf, const u8 *bssid, const u8 *sa,
 				 u16 capability, const u8 *ssid, u8 ssid_len,
-				 const u8 *ie, u32 ie_len)
+				 u8 channel, const u8 *ie, u32 ie_len)
 {
-	static const u8 rates[] = {
+	static const u8 rates_2g[] = {
 		0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24,
 	};	/* 1, 2, 5.5, 11, 6, 9, 12, 18 Mbps (basic bits) */
-	static const u8 ext_rates[] = {
+	static const u8 ext_rates_2g[] = {
 		0x30, 0x48, 0x60, 0x6c,
 	};	/* 24, 36, 48, 54 Mbps */
+	static const u8 rates_5g[] = {
+		0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c,
+	};	/* 6, 12, 24 (basic), 9, 18, 36, 48, 54 Mbps */
+	bool is_5g = (channel > HW_CHNL_NUM_MAX_2G4);
 	u8 *p = buf + MGMT_HDR_LEN;
 
 	wfwdl_fill_mgmt_hdr(buf,
@@ -2132,15 +2346,22 @@ static u32 wfwdl_build_assoc_req(u8 *buf, const u8 *bssid, const u8 *sa,
 	memcpy(p, ssid, ssid_len);
 	p += ssid_len;
 
-	*p++ = 1;		/* WLAN_EID_SUPP_RATES */
-	*p++ = sizeof(rates);
-	memcpy(p, rates, sizeof(rates));
-	p += sizeof(rates);
+	if (is_5g) {
+		*p++ = 1;		/* WLAN_EID_SUPP_RATES */
+		*p++ = sizeof(rates_5g);
+		memcpy(p, rates_5g, sizeof(rates_5g));
+		p += sizeof(rates_5g);
+	} else {
+		*p++ = 1;		/* WLAN_EID_SUPP_RATES */
+		*p++ = sizeof(rates_2g);
+		memcpy(p, rates_2g, sizeof(rates_2g));
+		p += sizeof(rates_2g);
 
-	*p++ = 50;		/* WLAN_EID_EXT_SUPP_RATES */
-	*p++ = sizeof(ext_rates);
-	memcpy(p, ext_rates, sizeof(ext_rates));
-	p += sizeof(ext_rates);
+		*p++ = 50;		/* WLAN_EID_EXT_SUPP_RATES */
+		*p++ = sizeof(ext_rates_2g);
+		memcpy(p, ext_rates_2g, sizeof(ext_rates_2g));
+		p += sizeof(ext_rates_2g);
+	}
 
 	if (wfwdl_ht) {
 		/* HT Capabilities (802.11n, HT20 1x1).  Experimental: off by
@@ -2369,14 +2590,35 @@ static void wfwdl_handle_mgmt_response(struct wfwdl *w, const u8 *frame,
 		complete(&w->conn.wait);
 }
 
+static void wfwdl_trigger_disconnect(struct wfwdl *w, u16 reason, bool locally)
+{
+	if (READ_ONCE(w->removing))
+		return;
+
+	mutex_lock(&w->cmd_mutex);
+	if (!READ_ONCE(w->associated) && !READ_ONCE(w->conn.state)) {
+		mutex_unlock(&w->cmd_mutex);
+		return;
+	}
+	w->disconnect_reason = reason;
+	w->disconnect_locally = locally;
+	WRITE_ONCE(w->conn_abort, true);
+	mutex_unlock(&w->cmd_mutex);
+
+	complete(&w->conn.wait);
+	complete(&w->conn.ch_wait);
+	complete(&w->conn.probe_wait);
+	schedule_work(&w->disconn_work);
+}
+
 static void wfwdl_conn_work(struct work_struct *work)
 {
 	struct wfwdl *w = container_of(work, struct wfwdl, conn.work);
 	u8 bssid[ETH_ALEN], ssid[32], frame[1024];
-	u8 ssid_len;
-	u16 capability, status = 0;
+	u8 ssid_len, channel, enc_absent, dtim, ps_profile;
+	u16 capability, status = 0, bcn_int, assoc_id = 0;
 	u32 len;
-	bool timedout = false;
+	bool timedout = false, ch_requested = false;
 	enum nl80211_timeout_reason reason = NL80211_TIMEOUT_AUTH;
 
 	if (!w->ndev)
@@ -2387,19 +2629,31 @@ static void wfwdl_conn_work(struct work_struct *work)
 	memcpy(ssid, w->conn.ssid, sizeof(ssid));
 	ssid_len = w->conn.ssid_len;
 	capability = w->conn.capability;
+	channel = w->conn.channel;
+	enc_absent = w->enc_absent;
+	bcn_int = w->beacon_interval;
+	dtim = w->dtim_period;
+	ps_profile = w->ps_enabled ? WFWD_PSP_FAST : WFWD_PSP_CAM;
 	mutex_unlock(&w->cmd_mutex);
 
+	if (READ_ONCE(w->conn_abort))
+		goto fail;
+	/* Ensure active PS does not delay auth/assoc frames during join. */
+	wfwdl_cmd_power_save_mode(w, WFWD_PSP_CAM);
 	if (wfwdl_cmd_bss_activate(w, true))
 		goto fail;
-	if (wfwdl_cmd_ch_privilege(w, w->conn.channel))
+	if (wfwdl_cmd_ch_privilege(w, channel))
 		goto fail;
+	ch_requested = true;
 	if (wfwdl_conn_wait_ch(w)) {
 		pr_crit("WFWD: ch privilege grant timeout chan=%u\n",
-			w->conn.channel);
+			channel);
 		goto fail;
 	}
-	if (wfwdl_cmd_set_bss_info(w, ssid, ssid_len, bssid, w->conn.channel,
-				   ENCRYPTION_CCMP_KEY_ABSENT) ||
+	if (READ_ONCE(w->conn_abort))
+		goto fail;
+	if (wfwdl_cmd_set_bss_info(w, ssid, ssid_len, bssid, channel,
+				   enc_absent) ||
 	    wfwdl_cmd_update_sta(w, bssid, 0, 0 /* STA_STATE_1 */))
 		goto fail;
 
@@ -2414,7 +2668,7 @@ static void wfwdl_conn_work(struct work_struct *work)
 			pr_crit("WFWD: DATA_TEST send failed len=%u\n", len);
 		else
 			pr_crit("WFWD: DATA_TEST sent len=%u sa=%pM da=%pM chan=%u\n",
-				len, w->mac_addr, bssid, w->conn.channel);
+				len, w->mac_addr, bssid, channel);
 
 		/* Probe the AP through the exact same manual MMPDU TX path used
 		 * for auth.  A response proves the frame reaches the air and
@@ -2425,7 +2679,7 @@ static void wfwdl_conn_work(struct work_struct *work)
 			reinit_completion(&w->conn.probe_wait);
 			WRITE_ONCE(w->conn.probe_pending, true);
 			len = wfwdl_build_probe_req(frame, bssid, w->mac_addr,
-						    ssid, ssid_len);
+						    ssid, ssid_len, channel);
 			if (wfwdl_tx_data_frame(w, frame, len, true, false, NULL))
 				pr_crit("WFWD: PROBE_TEST send failed\n");
 			else {
@@ -2456,6 +2710,8 @@ static void wfwdl_conn_work(struct work_struct *work)
 		timedout = true;
 		goto fail;
 	}
+	if (READ_ONCE(w->conn_abort))
+		goto fail;
 	if (wfwdl_conn_status(w))
 		goto fail_status;
 
@@ -2477,7 +2733,7 @@ static void wfwdl_conn_work(struct work_struct *work)
 	WRITE_ONCE(w->conn.state, 3);
 	mutex_unlock(&w->cmd_mutex);
 	len = wfwdl_build_assoc_req(frame, bssid, w->mac_addr, capability,
-				    ssid, ssid_len, w->conn.ie,
+				    ssid, ssid_len, channel, w->conn.ie,
 				    w->conn.ie_len);
 	if (wfwdl_tx_data_frame(w, frame, len, true, false, NULL))
 		goto fail;
@@ -2485,20 +2741,24 @@ static void wfwdl_conn_work(struct work_struct *work)
 		timedout = true;
 		goto fail;
 	}
+	if (READ_ONCE(w->conn_abort))
+		goto fail;
 	if (wfwdl_conn_status(w))
 		goto fail_status;
 
 	mutex_lock(&w->cmd_mutex);
 	status = w->conn.resp_status;
-	len = w->conn.assoc_id;
+	assoc_id = w->conn.assoc_id;
 	mutex_unlock(&w->cmd_mutex);
-	if (wfwdl_cmd_update_sta(w, bssid, len, 2 /* STA_STATE_3 */))
+	if (wfwdl_cmd_update_sta(w, bssid, assoc_id, 2 /* STA_STATE_3 */))
 		goto fail;
 	/* Refresh BSS RLM/protection now that AP HT operation/capability are known. */
-	if (wfwdl_cmd_set_bss_info(w, ssid, ssid_len, bssid, w->conn.channel,
-				   ENCRYPTION_CCMP_KEY_ABSENT))
+	if (wfwdl_cmd_set_bss_info(w, ssid, ssid_len, bssid, channel,
+				   enc_absent))
 		goto fail;
 
+	wfwdl_cmd_indicate_pm_bss(w, true, assoc_id, bcn_int, dtim);
+	wfwdl_cmd_power_save_mode(w, ps_profile);
 	wfwdl_conn_finish(w, 0, false, reason);
 	return;
 
@@ -2508,6 +2768,8 @@ fail:
 	/* Command/TX failures are local errors, not a successful association. */
 	if (!timedout && !status)
 		status = WLAN_STATUS_UNSPECIFIED_FAILURE;
+	if (ch_requested)
+		wfwdl_cmd_ch_privilege_abort(w);
 	wfwdl_cmd_remove_sta(w);
 	wfwdl_cmd_bss_activate(w, false);
 	wfwdl_conn_finish(w, status, timedout, reason);
@@ -2517,35 +2779,43 @@ static void wfwdl_disconn_work(struct work_struct *work)
 {
 	struct wfwdl *w = container_of(work, struct wfwdl, disconn_work);
 	u16 reason;
-	bool was_up;
+	bool was_up, was_active, locally;
 
+	/* Wake any sleeping connect wait immediately so down/disconnect does not block. */
+	WRITE_ONCE(w->conn_abort, true);
+	complete(&w->conn.wait);
+	complete(&w->conn.ch_wait);
+	complete(&w->conn.probe_wait);
 	cancel_work_sync(&w->conn.work);
+
 	mutex_lock(&w->cmd_mutex);
 	was_up = READ_ONCE(w->associated);
+	was_active = was_up || READ_ONCE(w->conn.state) != 0;
 	WRITE_ONCE(w->associated, false);
 	reason = w->disconnect_reason;
+	locally = w->disconnect_locally;
 	WRITE_ONCE(w->conn.state, 0);
+	WRITE_ONCE(w->key_pairwise, false);
+	w->key_group = false;
 	mutex_unlock(&w->cmd_mutex);
 	if (!w->ndev)
 		return;
 
-	/* Release the STA channel privilege granted during connect so the
-	 * firmware can hop channels again for the next scan.
-	 */
-	wfwdl_cmd_ch_privilege_abort(w);
-	wfwdl_cmd_remove_sta(w);
-	wfwdl_cmd_bss_activate(w, false);
-	mutex_lock(&w->cmd_mutex);
-	w->key_pairwise = false;
-	w->key_group = false;
-	mutex_unlock(&w->cmd_mutex);
+	if (was_active) {
+		/* Release channel privilege, PM state, and STA/BSS records cleanly. */
+		wfwdl_cmd_ch_privilege_abort(w);
+		wfwdl_cmd_indicate_pm_bss(w, false, 0, 0, 0);
+		wfwdl_cmd_power_save_mode(w, WFWD_PSP_CAM);
+		wfwdl_cmd_remove_sta(w);
+		wfwdl_cmd_bss_activate(w, false);
+	}
 	if (!was_up)
 		return;
 
 	netif_stop_queue(w->ndev);
 	netif_carrier_off(w->ndev);
-	cfg80211_disconnected(w->ndev, reason, NULL, 0, true, GFP_KERNEL);
-	pr_crit("WFWD: disconnected reason=%u\n", reason);
+	cfg80211_disconnected(w->ndev, reason, NULL, 0, locally, GFP_KERNEL);
+	pr_crit("WFWD: disconnected reason=%u local=%d\n", reason, locally);
 }
 
 static void wfwdl_scan_finish(struct wfwdl *w)
@@ -2676,54 +2946,21 @@ static void wfwdl_report_bss(struct wfwdl *w, const u8 *buf, u16 rx_len)
 	struct cfg80211_inform_bss info;
 	struct ieee80211_channel *chan;
 	struct cfg80211_bss *bss = NULL;
-	u16 pkt_type, group_vld;
-	u16 frame_len = 0, off = 0;
-	u8 chan_num = 0;
+	struct wfwdl_rx_info ri;
 
 	memset(frame, 0, sizeof(frame));
-	pkt_type = buf[2] | (buf[3] << 8);
-	group_vld = (pkt_type & RX_STATUS_GROUP_VLD_MASK) >>
-		    RX_STATUS_GROUP_VLD_SHIFT;
-
-	if ((pkt_type & SW_PKT_TYPE_MASK) != SW_PKT_TYPE_FRAME)
+	if (wfwdl_rx_parse_prefix(buf, rx_len, &ri))
 		goto out;
-	if ((buf[10] | (buf[11] << 8)) & RX_STATUS_FCS_ERROR)
+	if ((ri.pkt_type & SW_PKT_TYPE_MASK) != SW_PKT_TYPE_FRAME)
 		goto out;
-	if (rx_len < 16)
+	if (ri.fcs_error || ri.len < 24 + 12 || ri.len > sizeof(frame))
 		goto out;
 
-	off = 16;
-	if (group_vld & BIT(3))
-		off += 16;	/* HW_MAC_RX_STS_GROUP_4 = 16 bytes */
-	if (group_vld & BIT(0))
-		off += 16;	/* group 1 */
-	if (group_vld & BIT(1))
-		off += 8;	/* group 2 */
-	if (group_vld & BIT(2))
-		off += 24;	/* group 3 */
-	if (buf[6] & RX_STATUS_HEADER_OFFSET)
-		off += 2;
-	if (off >= rx_len)
-		goto out;
-
-	frame_len = rx_len - off;
-	/* struct ieee80211_mgmt ends at the fixed header; beacons carry IEs
-	 * well past sizeof(*mgmt), so copy into a larger aligned buffer.
-	 */
-	if (frame_len < 24 + 12 || frame_len > sizeof(frame))
-		goto out;
-
-	/* HAL_RX_STATUS_GET_CHNL_NUM(): ucChanFreq is offset by
-	 * HW_CHNL_NUM_MAX_4G_5G above 2.4 GHz.
-	 */
-	chan_num = buf[5];
-	if (chan_num > HW_CHNL_NUM_MAX_4G_5G)
-		chan_num -= HW_CHNL_NUM_MAX_4G_5G;
-	chan = wfwdl_find_channel(w, chan_num);
+	chan = wfwdl_find_channel(w, ri.chan);
 	if (!chan)
 		goto out;
 
-	memcpy(frame, buf + off, frame_len);
+	memcpy(frame, buf + ri.off, ri.len);
 	if ((le16_to_cpu(mgmt->frame_control) & IEEE80211_FCTL_FTYPE) !=
 	    IEEE80211_FTYPE_MGMT)
 		goto out;
@@ -2739,12 +2976,16 @@ static void wfwdl_report_bss(struct wfwdl *w, const u8 *buf, u16 rx_len)
 		goto out;
 	}
 
+	if (ri.has_rssi && READ_ONCE(w->associated) &&
+	    ether_addr_equal(mgmt->bssid, w->conn.bssid))
+		WRITE_ONCE(w->last_rssi, ri.rssi);
+
 	memset(&info, 0, sizeof(info));
 	info.chan = chan;
-	info.signal = -5500;	/* mBm; RXD RSSI parsing is not done yet */
+	info.signal = ri.has_rssi ? ((s32)ri.rssi * 100) : -5500;
 	info.boottime_ns = ktime_get_boottime_ns();
 	bss = cfg80211_inform_bss_frame_data(w->wiphy, &info, mgmt,
-					     frame_len, GFP_KERNEL);
+					     ri.len, GFP_KERNEL);
 
 out:
 	if (bss)
@@ -2903,6 +3144,9 @@ static void wfwdl_rx_data(struct wfwdl *w, const u8 *frame, u16 len,
 	memcpy(eth + ETH_HLEN, payload, payload_len);
 
 deliver:
+	if (ri->has_rssi)
+		WRITE_ONCE(w->last_rssi, ri->rssi);
+	WRITE_ONCE(w->last_rx_jiffies, jiffies);
 	skb->dev = ndev;
 	skb->protocol = eth_type_trans(skb, ndev);
 	ndev->stats.rx_packets++;
@@ -3029,6 +3273,22 @@ static void wfwdl_handle_rx_frame(struct wfwdl *w, const u8 *buf, u16 rx_len)
 					    stype, ri.len,
 					    READ_ONCE(w->conn.state));
 			wfwdl_handle_mgmt_response(w, frame, ri.len);
+			break;
+		case IEEE80211_STYPE_DEAUTH:
+		case IEEE80211_STYPE_DISASSOC:
+			if (ri.len >= MGMT_HDR_LEN + 2) {
+				const struct ieee80211_mgmt *mgmt =
+					(const struct ieee80211_mgmt *)frame;
+				u16 reason = le16_to_cpu(mgmt->u.deauth.reason_code);
+
+				if (ether_addr_equal(mgmt->bssid, w->conn.bssid) ||
+				    ether_addr_equal(mgmt->sa, w->conn.bssid)) {
+					pr_crit("WFWD: AP %s reason=%u\n",
+						stype == IEEE80211_STYPE_DEAUTH ?
+						"deauth" : "disassoc", reason);
+					wfwdl_trigger_disconnect(w, reason, false);
+				}
+			}
 			break;
 		default:
 			break;
@@ -3781,10 +4041,17 @@ static void wfwdl_handle_event(struct wfwdl *w, const u8 *buf)
 	 * interesting ones here instead of dropping them as "ignore event".
 	 * EVENT_CH_PRIVILEGE starts at buf[28]: bss, token, status, channel...
 	 */
-	/* Quietly drop periodic capability/power-save announcements; they are
-	 * not used yet and would otherwise spam the log as "ignore event". */
-	if (eid == 0x01 /* NIC_CAPABILITY */ ||
-	    eid == 0x07 /* SLEEPY_INFO */)
+	/* Accept NIC capability MAC when valid; drop periodic sleepy notices. */
+	if (eid == EVENT_ID_NIC_CAPABILITY) {
+		if (!w->fw_mac_valid && rx_len >= 42 &&
+		    is_valid_ether_addr(buf + 36)) {
+			memcpy(w->fw_mac_addr, buf + 36, ETH_ALEN);
+			w->fw_mac_valid = true;
+			pr_crit("WFWD: FW MAC %pM\n", w->fw_mac_addr);
+		}
+		return;
+	}
+	if (eid == EVENT_ID_SLEEPY_INFO)
 		return;
 	if (eid == EVENT_ID_CH_PRIVILEGE && rx_len >= 44) {
 		pr_crit("WFWD: EVENT_CH_PRIV status=%u chan=%u token=%u grant_ms=%u\n",
@@ -3852,13 +4119,22 @@ static void wfwdl_handle_event(struct wfwdl *w, const u8 *buf)
 		return;
 	}
 	if (eid == EVENT_ID_BSS_BEACON_TIMEOUT) {
-		pr_crit_ratelimited("WFWD: BSS_BEACON_TIMEOUT\n");
-#if 0 /* fullmac driver: softmac disabled */
-		if (READ_ONCE(w->softmac_started) && w->softmac_vif) {
-			wfwdl_softmac_flush_pending_tx(w);
-			ieee80211_beacon_loss(w->softmac_vif);
-		}
-#endif
+		u8 bss_idx = (rx_len >= 30) ? buf[28] : WFWD_BSS_INDEX;
+		u8 bcn_reason = (rx_len >= 30) ? buf[29] : 0;
+
+		pr_crit_ratelimited("WFWD: BSS_BEACON_TIMEOUT bss=%u reason=%u\n",
+				    bss_idx, bcn_reason);
+		if (bss_idx == WFWD_BSS_INDEX && READ_ONCE(w->associated))
+			wfwdl_trigger_disconnect(w,
+				WLAN_REASON_DISASSOC_DUE_TO_INACTIVITY, false);
+		return;
+	}
+	if (eid == EVENT_ID_STA_AGING_TIMEOUT || eid == EVENT_ID_SEND_DEAUTH) {
+		pr_crit_ratelimited("WFWD: FW disconnect event %s (0x%02x)\n",
+				    wfwdl_event_name(eid), eid);
+		if (READ_ONCE(w->associated))
+			wfwdl_trigger_disconnect(w,
+				WLAN_REASON_DISASSOC_DUE_TO_INACTIVITY, false);
 		return;
 	}
 
@@ -3927,9 +4203,10 @@ static void wfwdl_process_event_ring(struct wfwdl *w)
 			return;
 
 		next = (cidx + 1) & (RX_EVT_SZ - 1);
-		rmb();
-		if (!(w->rx_desc[next].w1 & BIT(31)))
+		if (!(READ_ONCE(w->rx_desc[next].w1) & BIT(31)))
 			return;
+		/* Order DMADONE check strictly before reading RX buffer on ARM64. */
+		dma_rmb();
 		wfwdl_handle_event(w, w->rx_buf[next]);
 
 		fill_rxd(&w->rx_desc[next], w->rx_buf_dma[next],
@@ -3961,17 +4238,18 @@ static void wfwdl_process_data_ring(struct wfwdl *w)
 			pending = cnt - 1;
 
 		next = (cidx + 1) & (RX_DATA_SZ - 1);
-		rmb();
 		if ((READ_ONCE(w->scan_seq) || READ_ONCE(w->conn.state)) &&
 		    wfwdl_dbg_tick(&dbg_ring))
 			pr_crit("WFWD: data ring cnt=%u cidx=%u didx=%u "
 				"pending=%u next=%u next_w1=%08x\n",
 				cnt, cidx, didx, pending, next,
-				w->data_desc[next].w1);
+				READ_ONCE(w->data_desc[next].w1));
 		if (!pending)
 			return;
-		if (!(w->data_desc[next].w1 & BIT(31)))
+		if (!(READ_ONCE(w->data_desc[next].w1) & BIT(31)))
 			return;
+		/* Order DMADONE check strictly before reading RX payload on ARM64. */
+		dma_rmb();
 		len = w->data_buf[next][0] |
 		      (w->data_buf[next][1] << 8);
 		if (READ_ONCE(w->conn.state) || wfwdl_dbg_tick(&dbg_cnt))
@@ -4021,8 +4299,14 @@ static irqreturn_t wfwdl_irq_thread(int irq, void *dev_id)
 	/* ACK before draining: anything that arrives during the drain sets
 	 * INT_STA again and raises a fresh IRQ (no lost wake-ups). */
 	wr(w, WPDMA_INT_STA, sta);
-	if (sta & BIT(29))
+	if (sta & BIT(29)) {
+		u32 sw_sta = rd(w, MCU2HOST_SW_INT_STA);
+
+		if (sw_sta & ERROR_DETECT_MASK)
+			pr_crit_ratelimited("WFWD: MCU2HOST SW error=0x%x\n",
+					    sw_sta);
 		wr(w, MCU2HOST_SW_INT_STA, ERROR_DETECT_MASK);
+	}
 
 	if (!READ_ONCE(w->removing))
 		wfwdl_drain_rx(w);
@@ -4033,9 +4317,13 @@ static void wfwdl_poll_work(struct work_struct *work)
 {
 	struct delayed_work *dwork = to_delayed_work(work);
 	struct wfwdl *w = container_of(dwork, struct wfwdl, poll_work);
+	static u32 lp_check_cnt;
 
 	if (READ_ONCE(w->removing))
 		return;
+
+	if (!(++lp_check_cnt % 100) && w->fw_ready)
+		wfwdl_ensure_driver_own(w);
 
 	wfwdl_drain_rx(w);
 	schedule_delayed_work(&w->poll_work, msecs_to_jiffies(10));
@@ -4254,6 +4542,8 @@ static int wfwdl_download(struct wfwdl *w)
 				return -EINVAL;
 			}
 			memcpy_toio(w->emi + dst, r->payload, r->len);
+			/* Order EMI RAM payload stores before WIFI_START. */
+			wmb();
 			pr_crit("WFWD: region %d copied to 0x%llx len=0x%x\n",
 				i, (unsigned long long)(w->emi_phys + dst),
 				r->len);
@@ -4491,6 +4781,72 @@ static void wfwdl_abort_scan(struct wiphy *wiphy, struct wireless_dev *wdev)
 	pr_crit("WFWD: cfg80211 scan abort requested\n");
 }
 
+static void wfwdl_connect_crypto_cfg(struct wfwdl *w,
+				     struct cfg80211_connect_params *sme)
+{
+	u32 cipher = 0, akm = 0;
+
+	w->auth_mode = AUTH_MODE_OPEN;
+	w->enc_cipher = CIPHER_SUITE_NONE;
+	w->enc_absent = ENCRYPTION_DISABLED;
+	w->enc_enabled = ENCRYPTION_DISABLED;
+
+	if (!sme->privacy)
+		return;
+
+	if (sme->crypto.n_ciphers_pairwise > 0)
+		cipher = sme->crypto.ciphers_pairwise[0];
+	else
+		cipher = sme->crypto.cipher_group;
+
+	switch (cipher) {
+	case WLAN_CIPHER_SUITE_TKIP:
+		w->enc_cipher = CIPHER_SUITE_TKIP;
+		w->enc_absent = ENCRYPTION_TKIP_ABSENT;
+		w->enc_enabled = ENCRYPTION_TKIP_ENABLED;
+		break;
+	case WLAN_CIPHER_SUITE_WEP40:
+		w->enc_cipher = CIPHER_SUITE_WEP40;
+		w->enc_absent = ENCRYPTION_WEP_ABSENT;
+		w->enc_enabled = ENCRYPTION_WEP_ENABLED;
+		break;
+	case WLAN_CIPHER_SUITE_WEP104:
+		w->enc_cipher = CIPHER_SUITE_WEP104;
+		w->enc_absent = ENCRYPTION_WEP_ABSENT;
+		w->enc_enabled = ENCRYPTION_WEP_ENABLED;
+		break;
+	case WLAN_CIPHER_SUITE_CCMP:
+	default:
+		w->enc_cipher = CIPHER_SUITE_CCMP;
+		w->enc_absent = ENCRYPTION_CCMP_ABSENT;
+		w->enc_enabled = ENCRYPTION_CCMP_ENABLED;
+		break;
+	}
+
+	if (sme->crypto.n_akm_suites > 0)
+		akm = sme->crypto.akm_suites[0];
+
+	if (sme->crypto.wpa_versions & NL80211_WPA_VERSION_2) {
+		if (akm == WLAN_AKM_SUITE_8021X ||
+		    akm == WLAN_AKM_SUITE_8021X_SHA256)
+			w->auth_mode = AUTH_MODE_WPA2;
+		else
+			w->auth_mode = AUTH_MODE_WPA2_PSK;
+	} else if (sme->crypto.wpa_versions & NL80211_WPA_VERSION_1) {
+		if (akm == WLAN_AKM_SUITE_8021X)
+			w->auth_mode = AUTH_MODE_WPA;
+		else
+			w->auth_mode = AUTH_MODE_WPA_PSK;
+	} else if (sme->auth_type == NL80211_AUTHTYPE_SHARED_KEY) {
+		w->auth_mode = AUTH_MODE_SHARED;
+	} else if (cipher == WLAN_CIPHER_SUITE_WEP40 ||
+		   cipher == WLAN_CIPHER_SUITE_WEP104) {
+		w->auth_mode = AUTH_MODE_OPEN;
+	} else {
+		w->auth_mode = AUTH_MODE_WPA2_PSK;
+	}
+}
+
 static int wfwdl_connect(struct wiphy *wiphy, struct net_device *dev,
 			 struct cfg80211_connect_params *sme)
 {
@@ -4511,6 +4867,7 @@ static int wfwdl_connect(struct wiphy *wiphy, struct net_device *dev,
 		mutex_unlock(&w->cmd_mutex);
 		return -EBUSY;
 	}
+	WRITE_ONCE(w->conn_abort, false);
 	kfree(w->conn.ie);
 	kfree(w->conn.resp_ie);
 	w->conn.ie = NULL;
@@ -4549,6 +4906,9 @@ static int wfwdl_connect(struct wiphy *wiphy, struct net_device *dev,
 	 */
 	w->conn.capability = sme->privacy ? 0x0431 : 0x0421;
 	w->conn.channel = sme->channel ? sme->channel->hw_value : 0;
+	w->beacon_interval = 100;
+	w->dtim_period = 1;
+	wfwdl_connect_crypto_cfg(w, sme);
 	/* Resolve the channel (and BSSID when the caller only supplied the
 	 * SSID) from the cfg80211 scan cache.  Without a BSSID the FSM would
 	 * address auth/assoc to 00:00:00:00:00:00 and never associate.
@@ -4567,6 +4927,8 @@ static int wfwdl_connect(struct wiphy *wiphy, struct net_device *dev,
 				memcpy(w->conn.bssid, bss->bssid, ETH_ALEN);
 			if (!w->conn.channel)
 				w->conn.channel = bss->channel->hw_value;
+			if (bss->beacon_interval)
+				w->beacon_interval = bss->beacon_interval;
 			cfg80211_put_bss(wiphy, bss);
 		}
 	}
@@ -4578,16 +4940,19 @@ static int wfwdl_connect(struct wiphy *wiphy, struct net_device *dev,
 	 * flag would otherwise mark the new EAPOL M2 as protected before the
 	 * firmware has the key and the AP would drop it.
 	 */
-	w->key_pairwise = false;
+	WRITE_ONCE(w->key_pairwise, false);
 	w->key_group = false;
 	w->default_key_id = 0;
+	w->last_rssi = 0;
+	w->last_rx_jiffies = jiffies;
 	WRITE_ONCE(w->associated, false);
 	WRITE_ONCE(w->conn.state, 0);
 	mutex_unlock(&w->cmd_mutex);
 
 	schedule_work(&w->conn.work);
-	pr_crit("WFWD: connect queued ssid=%.*s bssid=%pM ie=%u\n",
-		w->conn.ssid_len, w->conn.ssid, w->conn.bssid, ie_len);
+	pr_crit("WFWD: connect queued ssid=%.*s bssid=%pM chan=%u auth=%u ie=%u\n",
+		w->conn.ssid_len, w->conn.ssid, w->conn.bssid,
+		w->conn.channel, w->auth_mode, ie_len);
 	return 0;
 }
 
@@ -4598,12 +4963,37 @@ static int wfwdl_disconnect(struct wiphy *wiphy, struct net_device *dev,
 	struct wfwdl *w = priv->w;
 
 	(void)dev;
-	mutex_lock(&w->cmd_mutex);
-	w->disconnect_reason = reason_code;
-	mutex_unlock(&w->cmd_mutex);
-	schedule_work(&w->disconn_work);
+	wfwdl_trigger_disconnect(w, reason_code, true);
 	pr_crit("WFWD: disconnect queued reason=%u\n", reason_code);
 	return 0;
+}
+
+static int wfwdl_map_cipher(u32 cipher, u8 *fw_cipher, u8 *enc_enabled)
+{
+	switch (cipher) {
+	case WLAN_CIPHER_SUITE_CCMP:
+		*fw_cipher = CIPHER_SUITE_CCMP;
+		*enc_enabled = ENCRYPTION_CCMP_ENABLED;
+		return 0;
+	case WLAN_CIPHER_SUITE_TKIP:
+		*fw_cipher = CIPHER_SUITE_TKIP;
+		*enc_enabled = ENCRYPTION_TKIP_ENABLED;
+		return 0;
+	case WLAN_CIPHER_SUITE_WEP40:
+		*fw_cipher = CIPHER_SUITE_WEP40;
+		*enc_enabled = ENCRYPTION_WEP_ENABLED;
+		return 0;
+	case WLAN_CIPHER_SUITE_WEP104:
+		*fw_cipher = CIPHER_SUITE_WEP104;
+		*enc_enabled = ENCRYPTION_WEP_ENABLED;
+		return 0;
+	case WLAN_CIPHER_SUITE_AES_CMAC:
+		*fw_cipher = CIPHER_SUITE_BIP;
+		*enc_enabled = ENCRYPTION_CCMP_ENABLED;
+		return 0;
+	default:
+		return -EOPNOTSUPP;
+	}
 }
 
 static int wfwdl_add_key(struct wiphy *wiphy, struct wireless_dev *wdev,
@@ -4614,7 +5004,7 @@ static int wfwdl_add_key(struct wiphy *wiphy, struct wireless_dev *wdev,
 	struct wfwdl_wiphy_priv *priv = wiphy_priv(wiphy);
 	struct wfwdl *w = priv->w;
 	u8 ssid[32], bssid[ETH_ALEN];
-	u8 ssid_len;
+	u8 ssid_len, channel, fw_cipher, enc_enabled;
 	bool pairwise = (key_type == NL80211_KEYTYPE_PAIRWISE);
 	int ret;
 
@@ -4622,30 +5012,45 @@ static int wfwdl_add_key(struct wiphy *wiphy, struct wireless_dev *wdev,
 	if (link_id > 0 || !params || !params->key ||
 	    params->key_len > 32 || params->key_len <= 0)
 		return -EINVAL;
-	if (params->cipher != WLAN_CIPHER_SUITE_CCMP)
+	if (wfwdl_map_cipher(params->cipher, &fw_cipher, &enc_enabled))
 		return -EOPNOTSUPP;
 
-	ret = wfwdl_cmd_key(w, true, pairwise, key_index, mac_addr,
+	ret = wfwdl_cmd_key(w, true, pairwise, fw_cipher, key_index, mac_addr,
 			    params->key, params->key_len,
 			    params->seq, params->seq_len);
 	if (ret)
 		return ret;
 
+	if (params->cipher == WLAN_CIPHER_SUITE_AES_CMAC) {
+		pr_crit("WFWD: BIP key added idx=%u len=%d\n",
+			key_index, params->key_len);
+		return 0;
+	}
+
 	mutex_lock(&w->cmd_mutex);
-	if (pairwise)
-		w->key_pairwise = true;
-	else
+	if (pairwise) {
+		WRITE_ONCE(w->key_pairwise, true);
+		w->enc_cipher = fw_cipher;
+		w->enc_enabled = enc_enabled;
+	} else {
 		w->key_group = true;
+		if (!w->enc_cipher) {
+			w->enc_cipher = fw_cipher;
+			w->enc_enabled = enc_enabled;
+		}
+	}
 	memcpy(ssid, w->conn.ssid, sizeof(ssid));
 	ssid_len = w->conn.ssid_len;
 	memcpy(bssid, w->conn.bssid, ETH_ALEN);
+	channel = w->conn.channel;
+	enc_enabled = w->enc_enabled;
 	mutex_unlock(&w->cmd_mutex);
 
 	/* Once a key exists the firmware must encrypt/decrypt data frames. */
-	ret = wfwdl_cmd_set_bss_info(w, ssid, ssid_len, bssid, w->conn.channel,
-				     ENCRYPTION_CCMP_ENABLED);
-	pr_crit("WFWD: key added idx=%u pairwise=%d len=%d\n",
-		key_index, pairwise, params->key_len);
+	ret = wfwdl_cmd_set_bss_info(w, ssid, ssid_len, bssid, channel,
+				     enc_enabled);
+	pr_crit("WFWD: key added idx=%u pairwise=%d cipher=0x%x len=%d\n",
+		key_index, pairwise, params->cipher, params->key_len);
 	return ret;
 }
 
@@ -4657,18 +5062,22 @@ static int wfwdl_del_key(struct wiphy *wiphy, struct wireless_dev *wdev,
 	struct wfwdl_wiphy_priv *priv = wiphy_priv(wiphy);
 	struct wfwdl *w = priv->w;
 	bool pairwise = (key_type == NL80211_KEYTYPE_PAIRWISE);
+	u8 cipher;
 	int ret;
 
 	(void)wdev;
 	if (link_id > 0)
 		return -EINVAL;
-	ret = wfwdl_cmd_key(w, false, pairwise, key_index, mac_addr,
+	mutex_lock(&w->cmd_mutex);
+	cipher = w->enc_cipher ? w->enc_cipher : CIPHER_SUITE_CCMP;
+	mutex_unlock(&w->cmd_mutex);
+	ret = wfwdl_cmd_key(w, false, pairwise, cipher, key_index, mac_addr,
 			    NULL, 0, NULL, 0);
 	if (ret)
 		return ret;
 	mutex_lock(&w->cmd_mutex);
 	if (pairwise)
-		w->key_pairwise = false;
+		WRITE_ONCE(w->key_pairwise, false);
 	else
 		w->key_group = false;
 	mutex_unlock(&w->cmd_mutex);
@@ -4697,6 +5106,84 @@ static int wfwdl_set_default_key(struct wiphy *wiphy,
 	return ret;
 }
 
+static int wfwdl_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
+			     const u8 *mac, struct station_info *sinfo)
+{
+	struct wfwdl_wiphy_priv *priv = wiphy_priv(wiphy);
+	struct wfwdl *w = priv->w;
+	struct net_device *ndev = wdev ? wdev->netdev : w->ndev;
+	u8 bssid[ETH_ALEN], self_mac[ETH_ALEN], chan;
+	bool assoc, ht;
+	s8 rssi;
+	unsigned long last_rx;
+
+	if (!ndev || !mac)
+		return -ENOENT;
+
+	mutex_lock(&w->cmd_mutex);
+	assoc = READ_ONCE(w->associated);
+	memcpy(bssid, w->conn.bssid, ETH_ALEN);
+	memcpy(self_mac, w->mac_addr, ETH_ALEN);
+	chan = w->conn.channel;
+	ht = w->conn.ht;
+	rssi = READ_ONCE(w->last_rssi);
+	last_rx = READ_ONCE(w->last_rx_jiffies);
+	mutex_unlock(&w->cmd_mutex);
+
+	if (!assoc || (!ether_addr_equal(mac, bssid) &&
+		       !ether_addr_equal(mac, self_mac)))
+		return -ENOENT;
+
+	sinfo->filled = BIT_ULL(NL80211_STA_INFO_INACTIVE_TIME) |
+			BIT_ULL(NL80211_STA_INFO_RX_BYTES) |
+			BIT_ULL(NL80211_STA_INFO_TX_BYTES) |
+			BIT_ULL(NL80211_STA_INFO_RX_PACKETS) |
+			BIT_ULL(NL80211_STA_INFO_TX_PACKETS) |
+			BIT_ULL(NL80211_STA_INFO_SIGNAL) |
+			BIT_ULL(NL80211_STA_INFO_TX_BITRATE);
+	sinfo->inactive_time = jiffies_to_msecs(jiffies - last_rx);
+	sinfo->rx_bytes = ndev->stats.rx_bytes;
+	sinfo->tx_bytes = ndev->stats.tx_bytes;
+	sinfo->rx_packets = ndev->stats.rx_packets;
+	sinfo->tx_packets = ndev->stats.tx_packets;
+	sinfo->signal = rssi ? rssi : -55;
+	if (ht) {
+		sinfo->txrate.flags = RATE_INFO_FLAGS_MCS |
+				      RATE_INFO_FLAGS_SHORT_GI;
+		sinfo->txrate.mcs = 7;
+	} else {
+		sinfo->txrate.legacy = (chan > HW_CHNL_NUM_MAX_2G4) ? 540 : 110;
+	}
+	return 0;
+}
+
+static int wfwdl_set_wiphy_params(struct wiphy *wiphy, int radio_idx,
+				  u32 changed)
+{
+	(void)wiphy;
+	(void)radio_idx;
+	(void)changed;
+	return 0;
+}
+
+static int wfwdl_set_power_mgmt(struct wiphy *wiphy, struct net_device *dev,
+				bool enabled, int timeout)
+{
+	struct wfwdl_wiphy_priv *priv = wiphy_priv(wiphy);
+	struct wfwdl *w = priv->w;
+	u8 ps_profile = enabled ? WFWD_PSP_FAST : WFWD_PSP_CAM;
+
+	(void)dev;
+	(void)timeout;
+	mutex_lock(&w->cmd_mutex);
+	w->ps_enabled = enabled;
+	mutex_unlock(&w->cmd_mutex);
+
+	if (!w->fw_ready || w->removing)
+		return 0;
+	return wfwdl_cmd_power_save_mode(w, ps_profile);
+}
+
 static const struct cfg80211_ops wfwdl_cfg80211_ops = {
 	.scan = wfwdl_scan,
 	.abort_scan = wfwdl_abort_scan,
@@ -4705,10 +5192,25 @@ static const struct cfg80211_ops wfwdl_cfg80211_ops = {
 	.add_key = wfwdl_add_key,
 	.del_key = wfwdl_del_key,
 	.set_default_key = wfwdl_set_default_key,
+	.get_station = wfwdl_get_station,
+	.set_wiphy_params = wfwdl_set_wiphy_params,
+	.set_power_mgmt = wfwdl_set_power_mgmt,
 	/* No add_virtual_intf: cfg80211 warns if del_virtual_intf is absent,
 	 * and this bring-up driver only pre-creates one station netdev.
 	 */
 };
+
+static void wfwdl_fill_ht_cap(struct ieee80211_sta_ht_cap *ht_cap)
+{
+	if (!wfwdl_ht)
+		return;
+	ht_cap->ht_supported = true;
+	ht_cap->cap = IEEE80211_HT_CAP_SGI_20 | IEEE80211_HT_CAP_SM_PS;
+	ht_cap->ampdu_factor = IEEE80211_HT_MAX_AMPDU_64K;
+	ht_cap->ampdu_density = IEEE80211_HT_MPDU_DENSITY_NONE;
+	ht_cap->mcs.rx_mask[0] = 0xff;
+	ht_cap->mcs.tx_params = IEEE80211_HT_MCS_TX_DEFINED;
+}
 
 static int wfwdl_wiphy_init(struct wfwdl *w)
 {
@@ -4716,7 +5218,10 @@ static int wfwdl_wiphy_init(struct wfwdl *w)
 	struct wiphy *wiphy;
 	int ret;
 
-	eth_random_addr(w->mac_addr);
+	if (w->fw_mac_valid)
+		memcpy(w->mac_addr, w->fw_mac_addr, ETH_ALEN);
+	else
+		eth_random_addr(w->mac_addr);
 
 	wiphy = wiphy_new(&wfwdl_cfg80211_ops, sizeof(*priv));
 	if (!wiphy) {
@@ -4729,8 +5234,9 @@ static int wfwdl_wiphy_init(struct wfwdl *w)
 	memcpy(wiphy->perm_addr, w->mac_addr, ETH_ALEN);
 	wiphy->signal_type = CFG80211_SIGNAL_TYPE_MBM;
 	wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION);
-	wiphy->max_scan_ssids = 1;
-	wiphy->max_scan_ie_len = 0;
+	wiphy->features |= NL80211_FEATURE_SCAN_RANDOM_MAC_ADDR;
+	wiphy->max_scan_ssids = SCAN_CMD_SSID_NUM;
+	wiphy->max_scan_ie_len = SCAN_IE_MAX;
 	wiphy->n_cipher_suites = ARRAY_SIZE(wfwdl_cipher_suites);
 	wiphy->cipher_suites = wfwdl_cipher_suites;
 	wiphy->n_akm_suites = ARRAY_SIZE(wfwdl_akm_suites);
@@ -4744,6 +5250,7 @@ static int wfwdl_wiphy_init(struct wfwdl *w)
 	priv->band.n_channels = ARRAY_SIZE(priv->channels);
 	priv->band.bitrates = priv->rates;
 	priv->band.n_bitrates = ARRAY_SIZE(priv->rates);
+	wfwdl_fill_ht_cap(&priv->band.ht_cap);
 	wiphy->bands[NL80211_BAND_2GHZ] = &priv->band;
 
 	memcpy(priv->channels_5g, wfwdl_channels_5ghz, sizeof(priv->channels_5g));
@@ -4753,6 +5260,7 @@ static int wfwdl_wiphy_init(struct wfwdl *w)
 	priv->band_5g.n_channels = ARRAY_SIZE(priv->channels_5g);
 	priv->band_5g.bitrates = priv->rates_5g;
 	priv->band_5g.n_bitrates = ARRAY_SIZE(priv->rates_5g);
+	wfwdl_fill_ht_cap(&priv->band_5g.ht_cap);
 	wiphy->bands[NL80211_BAND_5GHZ] = &priv->band_5g;
 
 	ret = wiphy_register(wiphy);
@@ -4767,10 +5275,42 @@ static int wfwdl_wiphy_init(struct wfwdl *w)
 	return 0;
 }
 
+static int wfwdl_set_mac_address(struct net_device *ndev, void *addr)
+{
+	struct wfwdl_wiphy_priv *priv = wiphy_priv(ndev->ieee80211_ptr->wiphy);
+	struct wfwdl *w = priv->w;
+	struct sockaddr *sa = addr;
+	int ret;
+
+	ret = eth_prepare_mac_addr_change(ndev, addr);
+	if (ret)
+		return ret;
+
+	/* Synchronize firmware SA with netdev dev_addr for NetworkManager
+	 * MAC randomization across down/up cycles.
+	 */
+	mutex_lock(&w->cmd_mutex);
+	memcpy(w->mac_addr, sa->sa_data, ETH_ALEN);
+	mutex_unlock(&w->cmd_mutex);
+
+	eth_commit_mac_addr_change(ndev, addr);
+	return 0;
+}
+
 static int wfwdl_net_open(struct net_device *ndev)
 {
+	struct wfwdl_wiphy_priv *priv = wiphy_priv(ndev->ieee80211_ptr->wiphy);
+	struct wfwdl *w = priv->w;
+
+	wfwdl_ensure_driver_own(w);
+	mutex_lock(&w->cmd_mutex);
+	memcpy(w->mac_addr, ndev->dev_addr, ETH_ALEN);
+	mutex_unlock(&w->cmd_mutex);
+
+	if (!READ_ONCE(w->associated))
+		netif_carrier_off(ndev);
 	netif_start_queue(ndev);
-	pr_crit("WFWD: netdev %s opened\n", ndev->name);
+	pr_crit("WFWD: netdev %s opened mac=%pM\n", ndev->name, w->mac_addr);
 	return 0;
 }
 
@@ -4780,24 +5320,34 @@ static int wfwdl_net_stop(struct net_device *ndev)
 	struct wfwdl *w = priv->w;
 	struct cfg80211_scan_request *req;
 	struct cfg80211_scan_info info = { .aborted = true };
+	bool had_scan;
 
-	/* cfg80211 aborts an active scan on NETDEV_DOWN.  Finish it here (before
-	 * the notifier runs) and drop our pointer so scan_work cannot report the
-	 * same request a second time.
+	/* Abort any running scan and wait for scan_work before shutting down
+	 * the interface so rapid NetworkManager down/up cycles start cleanly.
 	 */
 	mutex_lock(&w->scan_mutex);
 	req = w->scan_request;
 	w->scan_request = NULL;
 	w->scan_seq = 0;
 	w->scan_aborted = true;
+	had_scan = (req != NULL);
 	mutex_unlock(&w->scan_mutex);
+	if (had_scan) {
+		wfwdl_send_scan_cancel(w);
+		complete(&w->scan_wait);
+	}
+	cancel_work_sync(&w->scan_work);
 	if (req) {
 		cfg80211_scan_done(req, &info);
-		complete(&w->scan_wait);
 		pr_crit("WFWD: scan aborted on netdev down\n");
 	}
 
+	/* Abort any pending connect or active BSS before returning from stop. */
+	wfwdl_trigger_disconnect(w, WLAN_REASON_DEAUTH_LEAVING, true);
+	flush_work(&w->disconn_work);
+
 	netif_stop_queue(ndev);
+	netif_carrier_off(ndev);
 	pr_crit("WFWD: netdev %s stopped\n", ndev->name);
 	return 0;
 }
@@ -4819,11 +5369,10 @@ static netdev_tx_t wfwdl_net_xmit(struct sk_buff *skb,
 
 	/* EAPOL key exchange frames must stay unprotected even after the PTK
 	 * is installed; the 4-way handshake has to complete first.
+	 * Use READ_ONCE instead of a lock here, we are running ndo_start_xmit in an atomic context.
 	 */
 	eapol = skb->data[12] == 0x88 && skb->data[13] == 0x8e;
-	mutex_lock(&w->cmd_mutex);
-	protect = w->key_pairwise && !eapol;
-	mutex_unlock(&w->cmd_mutex);
+	protect = READ_ONCE(w->key_pairwise) && !eapol;
 
 	ret = wfwdl_tx_data_frame(w, skb->data, skb->len, false, protect, NULL);
 	if (ret) {
@@ -4849,7 +5398,7 @@ static const struct net_device_ops wfwdl_netdev_ops = {
 	.ndo_stop		= wfwdl_net_stop,
 	.ndo_start_xmit		= wfwdl_net_xmit,
 	.ndo_tx_timeout		= wfwdl_net_tx_timeout,
-	.ndo_set_mac_address	= eth_mac_addr,
+	.ndo_set_mac_address	= wfwdl_set_mac_address,
 	.ndo_validate_addr	= eth_validate_addr,
 };
 
@@ -4946,7 +5495,8 @@ static int wfwdl_netdev_init(struct wfwdl *w)
 	npriv->wdev.iftype = NL80211_IFTYPE_STATION;
 
 	eth_hw_addr_set(ndev, w->mac_addr);
-	ndev->addr_assign_type = NET_ADDR_RANDOM;
+	ndev->addr_assign_type = w->fw_mac_valid ? NET_ADDR_PERM :
+						   NET_ADDR_RANDOM;
 	ndev->netdev_ops = &wfwdl_netdev_ops;
 	SET_NETDEV_DEV(ndev, wiphy_dev(w->wiphy));
 	w->ndev = ndev;
@@ -4963,7 +5513,8 @@ static int wfwdl_netdev_init(struct wfwdl *w)
 		return ret;
 	}
 
-	netif_carrier_on(ndev);
+	/* Station starts disassociated; link carrier turns on in wfwdl_conn_finish(). */
+	netif_carrier_off(ndev);
 	pr_crit("WFWD: netdev %s registered addr=%pM phy=%s\n",
 		ndev->name, ndev->dev_addr, wiphy_name(w->wiphy));
 	return 0;
@@ -4999,6 +5550,7 @@ static int wfwdl_probe(struct platform_device *pdev)
 	atomic_set(&w->mgmt_sn, 0);	/* vendor nicTxSetMngPacket() u2SwSn */
 	mutex_init(&w->cmd_mutex);
 	spin_lock_init(&w->cmd_ring_lock);
+	spin_lock_init(&w->tx_data_lock);
 	mutex_init(&w->scan_mutex);
 	mutex_init(&w->rx_lock);
 	init_completion(&w->scan_wait);
@@ -5133,6 +5685,8 @@ static int wfwdl_probe(struct platform_device *pdev)
 				pr_crit("WFWD: basic config failed %d\n", ret);
 				goto err_free;
 			}
+			wfwdl_cmd_power_save_mode(w, WFWD_PSP_CAM);
+			wfwdl_drain_rx(w);
 			w->fw_ready = true;
 			ret = wfwdl_netdev_init(w);
 			if (ret)

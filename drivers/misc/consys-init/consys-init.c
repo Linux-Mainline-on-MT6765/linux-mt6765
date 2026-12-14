@@ -465,6 +465,11 @@ static int consys_load_rom_patch(struct consys_init *c)
 		c->rom_patch_loaded = true;
 	}
 
+	if (c->rom_patch_loaded) {
+		/* Order EMI patch writes before releasing MCU reset. */
+		wmb();
+	}
+
 	return 0;
 }
 
