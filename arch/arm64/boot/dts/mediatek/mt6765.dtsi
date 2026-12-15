@@ -299,14 +299,14 @@
 		compatible = "simple-bus";
 		ranges;
 
-		soc_data: efuse@08000000 {
+		soc_data: efuse@8000000 {
 			compatible = "mediatek,efuse";
 			reg = <0 0x08000000 0 0x10>;
 			#address-cells = <1>;
 			#size-cells = <1>;
 		};
 
-		gic: interrupt-controller@0c000000 {
+		gic: interrupt-controller@c000000 {
 			compatible = "arm,gic-v3";
 			reg = <0 0x0c000000 0 0x040000>,
 			      <0 0x0c100000 0 0x200000>,
