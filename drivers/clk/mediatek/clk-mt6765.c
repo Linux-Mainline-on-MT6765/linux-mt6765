@@ -798,7 +798,7 @@ static bool mt6765_pll_handoff_done;
 
 static void mt6765_apmixed_pll_handoff(void __iomem *base)
 {
-	if (!of_machine_is_compatible("lenovo,tb-x606f") || mt6765_pll_handoff_done)
+	if (!of_machine_is_compatible("lenovo,tab-m10-fhd-plus") || mt6765_pll_handoff_done)
 		return;
 	mt6765_pll_handoff_done = true;
 
