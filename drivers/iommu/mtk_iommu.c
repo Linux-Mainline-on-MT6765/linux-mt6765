@@ -1502,6 +1502,8 @@ err_larbdev_put:
 	return ret;
 }
 
+static const struct mtk_iommu_plat_data mt6765_tb_data;
+
 static int mtk_iommu_probe(struct platform_device *pdev)
 {
 	struct mtk_iommu_data   *data;
@@ -1522,6 +1524,9 @@ static int mtk_iommu_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	data->dev = dev;
 	data->plat_data = of_device_get_match_data(dev);
+	if (of_device_is_compatible(dev->of_node, "mediatek,mt6765-m4u") &&
+	    of_machine_is_compatible("lenovo,tb-x606f"))
+		data->plat_data = &mt6765_tb_data;
 
 	/* Protect memory. HW will access here while translation fault.*/
 	protect = devm_kcalloc(dev, 2, MTK_PROTECT_PA_ALIGN, GFP_KERNEL);
@@ -1798,6 +1803,17 @@ static const struct mtk_iommu_plat_data mt6765_data = {
 	.banks_num    = 1,
 	.banks_enable = {true},
 	.iova_region   = single_domain,
+	.iova_region_nr = ARRAY_SIZE(single_domain),
+	.larbid_remap = {{0}, {1}, {2}, {3}},
+};
+
+static const struct mtk_iommu_plat_data mt6765_tb_data = {
+	.m4u_plat = M4U_MT6765,
+	.flags = MTK_IOMMU_TYPE_MM | RESET_AXI,
+	.inv_sel_reg = REG_MMU_INV_SEL_GEN1,
+	.banks_num = 1,
+	.banks_enable = { true },
+	.iova_region = single_domain,
 	.iova_region_nr = ARRAY_SIZE(single_domain),
 	.larbid_remap = {{0}, {1}, {2}, {3}},
 };
