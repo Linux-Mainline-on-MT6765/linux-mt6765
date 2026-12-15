@@ -10,9 +10,11 @@
 #include <linux/module.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
+#include <linux/regulator/driver.h>
 #include <linux/types.h>
 #include <linux/usb/phy.h>
 #include <linux/device.h>
+#include <linux/devm-helpers.h>
 #include <linux/moduleparam.h>
 #include <linux/slab.h>
 #include <linux/acpi.h>
@@ -75,6 +77,12 @@
 
 #define BQ256XX_CHG_CONFIG_MASK		BIT(4)
 #define BQ256XX_CHG_CONFIG_BIT_SHIFT	4
+
+#define BQ256XX_OTG_CONFIG_MASK		BIT(5)
+
+#define BQ256XX_BOOSTV_MASK		GENMASK(5, 4)
+#define BQ256XX_BOOSTV_BIT_SHIFT	4
+#define BQ256XX_BOOSTV_5V		1
 
 #define BQ256XX_ITERM_MASK		GENMASK(3, 0)
 #define BQ256XX_ITERM_STEP_uA		60000
@@ -219,7 +227,9 @@ enum bq256xx_id {
  * @usb3_phy: usb_phy identifier
  * @usb_nb: notifier block
  * @usb_work: usb work queue
+ * @psy_work: work item for supplier input-current-limit updates
  * @usb_event: usb_event code
+ * @hw_ready: hardware initialization completed
  *
  * @model_name: i2c name string
  *
@@ -241,7 +251,9 @@ struct bq256xx_device {
 	struct usb_phy *usb3_phy;
 	struct notifier_block usb_nb;
 	struct work_struct usb_work;
+	struct work_struct psy_work;
 	unsigned long usb_event;
+	bool hw_ready;
 
 	char model_name[I2C_NAME_SIZE];
 
@@ -897,6 +909,7 @@ static void bq256xx_charger_reset(void *data)
 		usb_unregister_notifier(bq->usb3_phy, &bq->usb_nb);
 
 	cancel_work_sync(&bq->usb_work);
+	cancel_work_sync(&bq->psy_work);
 }
 
 static int bq256xx_set_charger_property(struct power_supply *psy,
@@ -928,6 +941,12 @@ static int bq256xx_set_charger_property(struct power_supply *psy,
 			return ret;
 		break;
 
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT:
+		ret = bq->chip_info->bq256xx_set_ichg(bq, val->intval);
+		if (ret)
+			return ret;
+		break;
+
 	case POWER_SUPPLY_PROP_PRECHARGE_CURRENT:
 		ret = bq->chip_info->bq256xx_set_iprechg(bq, val->intval);
 		if (ret)
@@ -952,6 +971,27 @@ static int bq256xx_set_charger_property(struct power_supply *psy,
 			return ret;
 		break;
 
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		switch (val->intval) {
+		case POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO:
+			ret = regmap_update_bits(bq->regmap,
+						 BQ256XX_CHARGER_CONTROL_0,
+						 BQ256XX_CHG_CONFIG_MASK,
+						 1 << BQ256XX_CHG_CONFIG_BIT_SHIFT);
+			break;
+		case POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE:
+			ret = regmap_update_bits(bq->regmap,
+						 BQ256XX_CHARGER_CONTROL_0,
+						 BQ256XX_CHG_CONFIG_MASK, 0);
+			break;
+		default:
+			return -EINVAL;
+		}
+		if (ret)
+			return ret;
+		power_supply_changed(bq->charger);
+		break;
+
 	default:
 		break;
 	}
@@ -967,6 +1007,10 @@ static int bq256xx_get_battery_property(struct power_supply *psy,
 	struct bq256xx_device *bq = power_supply_get_drvdata(psy);
 
 	switch (psp) {
+	case POWER_SUPPLY_PROP_MODEL_NAME:
+		val->strval = bq->model_name;
+		break;
+
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
 		val->intval = bq->init_data.ichg_max;
 		break;
@@ -1016,8 +1060,8 @@ static int bq256xx_get_charger_property(struct power_supply *psy,
 				POWER_SUPPLY_HEALTH_WATCHDOG_TIMER_EXPIRE;
 		} else if (state.bat_fault) {
 			val->intval = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
-		} else {
-			switch (state.chrg_stat) {
+		} else if (state.chrg_fault) {
+			switch (state.chrg_fault) {
 			case BQ256XX_CHRG_FAULT_INPUT:
 				val->intval =
 					POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
@@ -1027,12 +1071,12 @@ static int bq256xx_get_charger_property(struct power_supply *psy,
 				break;
 			case BQ256XX_CHRG_FAULT_CST_EXPIRE:
 				val->intval =
-				POWER_SUPPLY_HEALTH_SAFETY_TIMER_EXPIRE;
+					POWER_SUPPLY_HEALTH_SAFETY_TIMER_EXPIRE;
 				break;
 			default:
 				break;
 			}
-
+		} else {
 			switch (state.ntc_fault) {
 			case BQ256XX_NTC_FAULT_WARM:
 				val->intval = POWER_SUPPLY_HEALTH_WARM;
@@ -1087,6 +1131,21 @@ static int bq256xx_get_charger_property(struct power_supply *psy,
 		}
 		break;
 
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR: {
+		unsigned int ctrl;
+
+		ret = regmap_read(bq->regmap, BQ256XX_CHARGER_CONTROL_0,
+				  &ctrl);
+		if (ret)
+			return ret;
+
+		val->intval = (ctrl & BQ256XX_CHG_CONFIG_MASK) ?
+			POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO :
+			POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE;
+		break;
+	}
+
+	case POWER_SUPPLY_PROP_CHARGE_TYPES:
 	case POWER_SUPPLY_PROP_CHARGE_TYPE:
 		switch (state.chrg_stat) {
 		case BQ256XX_CHRG_STAT_NOT_CHRGING:
@@ -1139,11 +1198,30 @@ static int bq256xx_get_charger_property(struct power_supply *psy,
 		val->intval = ret;
 		break;
 
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX:
+		val->intval = bq->init_data.vbatreg_max;
+		break;
+
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
 		ret = bq->chip_info->bq256xx_get_ichg(bq);
 		if (ret < 0)
 			return ret;
 		val->intval = ret;
+		break;
+
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
+		val->intval = bq->init_data.ichg_max;
+		break;
+
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT:
+		ret = bq->chip_info->bq256xx_get_ichg(bq);
+		if (ret < 0)
+			return ret;
+		val->intval = ret;
+		break;
+
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT_MAX:
+		val->intval = bq->init_data.ichg_max;
 		break;
 
 	case POWER_SUPPLY_PROP_PRECHARGE_CURRENT:
@@ -1281,15 +1359,22 @@ static enum power_supply_property bq256xx_power_supply_props[] = {
 	POWER_SUPPLY_PROP_HEALTH,
 	POWER_SUPPLY_PROP_INPUT_VOLTAGE_LIMIT,
 	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
 	POWER_SUPPLY_PROP_CHARGE_TYPE,
+	POWER_SUPPLY_PROP_CHARGE_TYPES,
 	POWER_SUPPLY_PROP_USB_TYPE,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
+	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT_MAX,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
+	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
 	POWER_SUPPLY_PROP_PRECHARGE_CURRENT,
 	POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT,
 };
 
 static enum power_supply_property bq256xx_battery_props[] = {
+	POWER_SUPPLY_PROP_MODEL_NAME,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
 };
@@ -1301,15 +1386,64 @@ static int bq256xx_property_is_writeable(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT:
 	case POWER_SUPPLY_PROP_PRECHARGE_CURRENT:
 	case POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT:
 	case POWER_SUPPLY_PROP_STATUS:
 	case POWER_SUPPLY_PROP_INPUT_VOLTAGE_LIMIT:
 	case POWER_SUPPLY_PROP_CHARGE_TYPE:
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
 		return true;
 	default:
 		return false;
 	}
+}
+
+static void bq256xx_sync_supplier_iindpm(struct bq256xx_device *bq)
+{
+	union power_supply_propval online, ilim;
+	int iindpm, ret;
+
+	ret = power_supply_get_property_from_supplier(bq->charger,
+						      POWER_SUPPLY_PROP_ONLINE,
+						      &online);
+	if (ret)
+		return;
+
+	ret = power_supply_get_property_from_supplier(bq->charger,
+						      POWER_SUPPLY_PROP_CURRENT_MAX,
+						      &ilim);
+	if (ret)
+		return;
+
+	if (online.intval && ilim.intval > 0)
+		iindpm = min_t(int, ilim.intval, bq->init_data.iindpm);
+	else
+		iindpm = min_t(int, 500000, bq->init_data.iindpm);
+
+	iindpm = clamp(iindpm, BQ256XX_IINDPM_MIN_uA, BQ256XX_IINDPM_MAX_uA);
+
+	mutex_lock(&bq->lock);
+	ret = bq->chip_info->bq256xx_set_iindpm(bq, iindpm);
+	if (!ret)
+		power_supply_changed(bq->charger);
+	mutex_unlock(&bq->lock);
+}
+
+static void bq256xx_psy_work(struct work_struct *work)
+{
+	struct bq256xx_device *bq = container_of(work, struct bq256xx_device,
+						 psy_work);
+
+	bq256xx_sync_supplier_iindpm(bq);
+}
+
+static void bq256xx_external_power_changed(struct power_supply *psy)
+{
+	struct bq256xx_device *bq = power_supply_get_drvdata(psy);
+
+	if (bq->hw_ready)
+		schedule_work(&bq->psy_work);
 }
 
 static const struct power_supply_desc bq256xx_power_supply_desc = {
@@ -1320,11 +1454,17 @@ static const struct power_supply_desc bq256xx_power_supply_desc = {
 		     BIT(POWER_SUPPLY_USB_TYPE_DCP) |
 		     BIT(POWER_SUPPLY_USB_TYPE_ACA) |
 		     BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN),
+	.charge_types = BIT(POWER_SUPPLY_CHARGE_TYPE_NONE) |
+			BIT(POWER_SUPPLY_CHARGE_TYPE_TRICKLE) |
+			BIT(POWER_SUPPLY_CHARGE_TYPE_FAST),
+	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
+			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
 	.properties = bq256xx_power_supply_props,
 	.num_properties = ARRAY_SIZE(bq256xx_power_supply_props),
 	.get_property = bq256xx_get_charger_property,
 	.set_property = bq256xx_set_charger_property,
 	.property_is_writeable = bq256xx_property_is_writeable,
+	.external_power_changed = bq256xx_external_power_changed,
 };
 
 static struct power_supply_desc bq256xx_battery_desc = {
@@ -1333,7 +1473,6 @@ static struct power_supply_desc bq256xx_battery_desc = {
 	.get_property		= bq256xx_get_battery_property,
 	.properties		= bq256xx_battery_props,
 	.num_properties		= ARRAY_SIZE(bq256xx_battery_props),
-	.property_is_writeable	= bq256xx_property_is_writeable,
 };
 
 
@@ -1342,6 +1481,7 @@ static bool bq256xx_is_volatile_reg(struct device *dev, unsigned int reg)
 	switch (reg) {
 	case BQ256XX_INPUT_CURRENT_LIMIT:
 	case BQ256XX_CHARGER_STATUS_0...BQ256XX_CHARGER_STATUS_2:
+	case BQ256XX_PART_INFORMATION:
 		return true;
 	default:
 		return false;
@@ -1613,20 +1753,107 @@ static int bq256xx_power_supply_init(struct bq256xx_device *bq,
 	bq->charger = devm_power_supply_register(bq->dev,
 						 &bq256xx_power_supply_desc,
 						 psy_cfg);
-	if (IS_ERR(bq->charger)) {
-		dev_err(dev, "power supply register charger failed\n");
-		return PTR_ERR(bq->charger);
-	}
+	if (IS_ERR(bq->charger))
+		return dev_err_probe(dev, PTR_ERR(bq->charger),
+				     "power supply register charger failed\n");
 
 	bq->battery = devm_power_supply_register(bq->dev,
 						      &bq256xx_battery_desc,
 						      psy_cfg);
-	if (IS_ERR(bq->battery)) {
-		dev_err(dev, "power supply register battery failed\n");
-		return PTR_ERR(bq->battery);
-	}
+	if (IS_ERR(bq->battery))
+		return dev_err_probe(dev, PTR_ERR(bq->battery),
+				     "power supply register battery failed\n");
 	return 0;
 }
+
+#ifdef CONFIG_REGULATOR
+static int bq256xx_set_otg(struct bq256xx_device *bq, bool enable)
+{
+	int ret;
+
+	if (enable) {
+		ret = regmap_update_bits(bq->regmap, BQ256XX_CHARGER_CONTROL_2,
+					 BQ256XX_BOOSTV_MASK,
+					 BQ256XX_BOOSTV_5V <<
+					 BQ256XX_BOOSTV_BIT_SHIFT);
+		if (ret)
+			return ret;
+	}
+
+	return regmap_update_bits(bq->regmap, BQ256XX_CHARGER_CONTROL_0,
+				  BQ256XX_OTG_CONFIG_MASK,
+				  enable ? BQ256XX_OTG_CONFIG_MASK : 0);
+}
+
+static int bq256xx_otg_vbus_enable(struct regulator_dev *rdev)
+{
+	struct bq256xx_device *bq = rdev_get_drvdata(rdev);
+
+	return bq256xx_set_otg(bq, true);
+}
+
+static int bq256xx_otg_vbus_disable(struct regulator_dev *rdev)
+{
+	struct bq256xx_device *bq = rdev_get_drvdata(rdev);
+
+	return bq256xx_set_otg(bq, false);
+}
+
+static int bq256xx_otg_vbus_is_enabled(struct regulator_dev *rdev)
+{
+	struct bq256xx_device *bq = rdev_get_drvdata(rdev);
+	unsigned int val;
+	int ret;
+
+	ret = regmap_read(bq->regmap, BQ256XX_CHARGER_CONTROL_0, &val);
+	if (ret)
+		return ret;
+
+	return !!(val & BQ256XX_OTG_CONFIG_MASK);
+}
+
+static const struct regulator_ops bq256xx_otg_vbus_ops = {
+	.enable = bq256xx_otg_vbus_enable,
+	.disable = bq256xx_otg_vbus_disable,
+	.is_enabled = bq256xx_otg_vbus_is_enabled,
+};
+
+static const struct regulator_desc bq256xx_otg_vbus_desc = {
+	.name = "bq256xx-otg-vbus",
+	.of_match = "usb-otg-vbus",
+	.type = REGULATOR_VOLTAGE,
+	.owner = THIS_MODULE,
+	.ops = &bq256xx_otg_vbus_ops,
+	.n_voltages = 1,
+	.fixed_uV = 5000000,
+	/*
+	 * The stock board waits 60 ms after enabling the charger boost
+	 * before it closes the external VBUS switch.
+	 */
+	.enable_time = 60000,
+};
+
+static int bq256xx_register_regulator(struct bq256xx_device *bq)
+{
+	struct regulator_config cfg = {
+		.dev = bq->dev,
+		.driver_data = bq,
+	};
+	struct regulator_dev *reg;
+
+	reg = devm_regulator_register(bq->dev, &bq256xx_otg_vbus_desc, &cfg);
+	if (IS_ERR(reg))
+		return dev_err_probe(bq->dev, PTR_ERR(reg),
+				     "registering OTG VBUS regulator\n");
+
+	return 0;
+}
+#else
+static inline int bq256xx_register_regulator(struct bq256xx_device *bq)
+{
+	return 0;
+}
+#endif
 
 static int bq256xx_hw_init(struct bq256xx_device *bq)
 {
@@ -1677,17 +1904,26 @@ static int bq256xx_hw_init(struct bq256xx_device *bq)
 				bq->chip_info->bq256xx_max_vbatreg;
 	} else {
 		bq->init_data.ichg_max =
-			bat_info->constant_charge_current_max_ua;
+			bat_info->constant_charge_current_max_ua > 0 ?
+			min(bat_info->constant_charge_current_max_ua,
+			    bq->chip_info->bq256xx_max_ichg) :
+			bq->chip_info->bq256xx_max_ichg;
 
 		bq->init_data.vbatreg_max =
-			bat_info->constant_charge_voltage_max_uv;
+			bat_info->constant_charge_voltage_max_uv > 0 ?
+			min(bat_info->constant_charge_voltage_max_uv,
+			    bq->chip_info->bq256xx_max_vbatreg) :
+			bq->chip_info->bq256xx_max_vbatreg;
 	}
 
 	ret = bq->chip_info->bq256xx_set_vindpm(bq, bq->init_data.vindpm);
 	if (ret)
 		return ret;
 
-	ret = bq->chip_info->bq256xx_set_iindpm(bq, bq->init_data.iindpm);
+	ret = bq->chip_info->bq256xx_set_iindpm(bq,
+		device_property_present(bq->dev, "power-supplies") ?
+		min_t(int, 500000, bq->init_data.iindpm) :
+		bq->init_data.iindpm);
 	if (ret)
 		return ret;
 
@@ -1697,17 +1933,23 @@ static int bq256xx_hw_init(struct bq256xx_device *bq)
 		return ret;
 
 	ret = bq->chip_info->bq256xx_set_iprechg(bq,
-				bat_info->precharge_current_ua);
+				bat_info->precharge_current_ua > 0 ?
+				bat_info->precharge_current_ua :
+				bq->chip_info->bq256xx_def_iprechg);
 	if (ret)
 		return ret;
 
 	ret = bq->chip_info->bq256xx_set_vbatreg(bq,
+				bat_info->constant_charge_voltage_max_uv > 0 ?
+				bat_info->constant_charge_voltage_max_uv :
 				bq->chip_info->bq256xx_def_vbatreg);
 	if (ret)
 		return ret;
 
 	ret = bq->chip_info->bq256xx_set_iterm(bq,
-				bat_info->charge_term_current_ua);
+				bat_info->charge_term_current_ua > 0 ?
+				bat_info->charge_term_current_ua :
+				bq->chip_info->bq256xx_def_iterm);
 	if (ret)
 		return ret;
 
@@ -1796,15 +2038,18 @@ static int bq256xx_probe(struct i2c_client *client)
 	INIT_WORK(&bq->usb_work, bq256xx_usb_work);
 	bq->usb_nb.notifier_call = bq256xx_usb_notifier;
 
+	ret = devm_work_autocancel(dev, &bq->psy_work, bq256xx_psy_work);
+	if (ret)
+		return ret;
+
 	/* OTG reporting */
 	bq->usb2_phy = devm_usb_get_phy(dev, USB_PHY_TYPE_USB2);
 	bq->usb3_phy = devm_usb_get_phy(dev, USB_PHY_TYPE_USB3);
 
 	ret = bq256xx_power_supply_init(bq, &psy_cfg, dev);
-	if (ret) {
-		dev_err(dev, "Failed to register power supply\n");
-		return ret;
-	}
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "Failed to register power supply\n");
 
 	/* Register after the power supplies so devm runs it first. */
 	ret = devm_add_action_or_reset(dev, bq256xx_charger_reset, bq);
@@ -1839,7 +2084,10 @@ static int bq256xx_probe(struct i2c_client *client)
 		return ret;
 	}
 
-	return ret;
+	bq->hw_ready = true;
+	bq256xx_sync_supplier_iindpm(bq);
+
+	return bq256xx_register_regulator(bq);
 }
 
 static const struct i2c_device_id bq256xx_i2c_ids[] = {
