@@ -284,7 +284,7 @@ static int mtk_wdt_restart(struct watchdog_device *wdt_dev,
 
 	/* Enable reset in order to issue a system reset instead of an IRQ */
 	reg = readl(wdt_base + WDT_MODE);
-	reg &= ~WDT_MODE_IRQ_EN;
+	reg &= ~(WDT_MODE_IRQ_EN | WDT_MODE_DUAL_EN);
 	writel(reg | WDT_MODE_KEY, wdt_base + WDT_MODE);
 
 	while (1) {
@@ -342,7 +342,7 @@ static int mtk_wdt_stop(struct watchdog_device *wdt_dev)
 
 	spin_lock_irqsave(&mtk_wdt->lock, flags);
 	reg = readl(wdt_base + WDT_MODE);
-	reg &= ~WDT_MODE_EN;
+	reg &= ~(WDT_MODE_EN | WDT_MODE_IRQ_EN | WDT_MODE_DUAL_EN);
 	reg |= WDT_MODE_KEY;
 	iowrite32(reg, wdt_base + WDT_MODE);
 	spin_unlock_irqrestore(&mtk_wdt->lock, flags);
