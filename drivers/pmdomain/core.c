@@ -986,6 +986,28 @@ static void genpd_queue_power_off_work(struct generic_pm_domain *genpd)
 	queue_work(pm_wq, &genpd->power_off_work);
 }
 
+/*
+ * Called after a child's runtime suspend has completed and its status is
+ * RPM_SUSPENDED.  This is the completion boundary needed to catch the case
+ * where the last child finishes after an earlier power-off work attempt has
+ * already run and returned.
+ */
+static void genpd_runtime_suspend_complete(struct device *dev)
+{
+	struct generic_pm_domain *genpd = dev_to_genpd(dev);
+
+	if (IS_ERR(genpd))
+		return;
+	if (!genpd_status_on_unlocked(genpd))
+		return;
+	if (genpd_is_always_on(genpd) || genpd_is_rpm_always_on(genpd) ||
+	    genpd->stay_on || genpd->prepared_count ||
+	    atomic_read(&genpd->sd_count) > 0)
+		return;
+
+	genpd_queue_power_off_work(genpd);
+}
+
 /**
  * genpd_power_off - Remove power from a given PM domain.
  * @genpd: PM domain to power down.
@@ -1044,8 +1066,18 @@ static void genpd_power_off(struct generic_pm_domain *genpd, bool one_dev_on,
 			return;
 	}
 
-	if (not_suspended > 1 || (not_suspended == 1 && !one_dev_on))
+	if (not_suspended > 1 || (not_suspended == 1 && !one_dev_on)) {
+		/*
+		 * A child runtime-suspend can complete after another child's
+		 * genpd_power_off() check.  If more than one device is still
+		 * suspending, queue the existing worker so the domain is
+		 * re-evaluated after all in-flight suspends finish.  Never
+		 * requeue from the worker itself (one_dev_on == false).
+		 */
+		if (one_dev_on)
+			genpd_queue_power_off_work(genpd);
 		return;
+	}
 
 	if (genpd->gov && genpd->gov->power_down_ok) {
 		if (!genpd->gov->power_down_ok(&genpd->domain))
@@ -2553,6 +2585,7 @@ int pm_genpd_init(struct generic_pm_domain *genpd,
 	genpd->domain.ops.complete = genpd_complete;
 	genpd->domain.start = genpd_dev_pm_start;
 	genpd->domain.set_performance_state = genpd_dev_pm_set_performance_state;
+	genpd->domain.runtime_suspend_complete = genpd_runtime_suspend_complete;
 
 	if (genpd->flags & GENPD_FLAG_PM_CLK) {
 		genpd->dev_ops.stop = pm_clk_suspend;

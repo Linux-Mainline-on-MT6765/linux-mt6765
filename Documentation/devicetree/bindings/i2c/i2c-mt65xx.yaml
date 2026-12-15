@@ -32,6 +32,9 @@ properties:
       - const: mediatek,mt8188-i2c
       - const: mediatek,mt8192-i2c
       - items:
+          - const: mediatek,mt6765-i2c
+          - const: mediatek,mt8183-i2c
+      - items:
           - enum:
               - mediatek,mt7629-i2c
               - mediatek,mt8516-i2c
@@ -103,6 +106,15 @@ properties:
   mediatek,use-push-pull:
     description: Use push-pull mode I/O config
     type: boolean
+
+  mediatek,ch-offset:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    default: 0
+    description:
+      Register offset of the AP channel bank inside a multi-channel MediaTek
+      I2C controller block. Some SoCs leave the block in multi-channel mode
+      with the AP channel registers at a non-zero offset from the controller
+      base.
 
   vbus-supply:
     description: Phandle to the regulator providing power to SCL/SDA
