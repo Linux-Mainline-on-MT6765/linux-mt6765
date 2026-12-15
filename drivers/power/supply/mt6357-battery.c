@@ -552,6 +552,10 @@ static int mt6357_battery_probe(struct platform_device *pdev)
 	struct mt6357_battery *di;
 	int ret;
 
+	/* The MFD also supports a different gauge described by its own node. */
+	if (!dev_of_node(dev))
+		return -ENODEV;
+
 	di = devm_kzalloc(dev, sizeof(*di), GFP_KERNEL);
 	if (!di)
 		return -ENOMEM;
