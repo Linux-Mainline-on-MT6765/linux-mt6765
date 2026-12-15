@@ -814,11 +814,12 @@ static const struct mtk_cpufreq_platform_data mt7988_platform_data = {
 
 static const struct mtk_cpufreq_platform_data x306x_platform_data = {
 	.min_volt_shift = 100000,
-	.max_volt_shift = 200000,
+	.max_volt_shift = 350000,
 	.proc_max_volt = 1150000,
 	.sram_min_volt = 850000,
 	.sram_max_volt = 1250000,
 	.ccifreq_supported = false,
+	.shared_rail_lock = true,
 };
 
 static const struct mtk_cpufreq_platform_data mt8183_platform_data = {
