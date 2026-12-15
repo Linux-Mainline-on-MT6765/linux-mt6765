@@ -87,22 +87,40 @@ struct scpsys {
 
 #define to_scpsys_domain(gpd) container_of(gpd, struct scpsys_domain, genpd)
 
-static bool scpsys_domain_is_on(struct scpsys_domain *pd)
+static void scpsys_domain_get_status(struct scpsys_domain *pd,
+				     u32 *status, u32 *status2)
 {
 	struct scpsys *scpsys = pd->scpsys;
 	u32 mask = pd->data->sta_mask;
-	u32 status, status2, mask2;
+	u32 mask2;
 
 	mask2 = pd->data->sta2nd_mask ? pd->data->sta2nd_mask : mask;
 
-	regmap_read(scpsys->base, pd->data->pwr_sta_offs, &status);
-	status &= mask;
+	regmap_read(scpsys->base, pd->data->pwr_sta_offs, status);
+	*status &= mask;
 
-	regmap_read(scpsys->base, pd->data->pwr_sta2nd_offs, &status2);
-	status2 &= mask2;
+	regmap_read(scpsys->base, pd->data->pwr_sta2nd_offs, status2);
+	*status2 &= mask2;
+}
+
+static bool scpsys_domain_is_on(struct scpsys_domain *pd)
+{
+	u32 status, status2;
+
+	scpsys_domain_get_status(pd, &status, &status2);
 
 	/* A domain is on when both status bits are set. */
 	return status && status2;
+}
+
+static bool scpsys_domain_is_fully_off(struct scpsys_domain *pd)
+{
+	u32 status, status2;
+
+	scpsys_domain_get_status(pd, &status, &status2);
+
+	/* A domain is fully off only when both status bits are cleared. */
+	return !status && !status2;
 }
 
 static bool scpsys_hwv_domain_is_disable_done(struct scpsys_domain *pd)
@@ -587,12 +605,25 @@ static int scpsys_ctl_pwrseq_off(struct scpsys_domain *pd)
 
 	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_CLK_DIS_BIT);
 	regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_RST_B_BIT);
-	regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_2ND_BIT);
-	regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
 
-	/* wait until PWR_ACK = 0 */
-	ret = readx_poll_timeout(scpsys_domain_is_on, pd, tmp, !tmp, MTK_POLL_DELAY_US,
-				 MTK_POLL_TIMEOUT);
+	if (MTK_SCPD_CAPS(pd, MTK_SCPD_MT6765_DIS_PWRSEQ)) {
+		/* Vendor DIS order: primary PWR_ON first, then PWR_ON_2ND. */
+		regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
+		regmap_clear_bits(scpsys->base, pd->data->ctl_offs,
+				  PWR_ON_2ND_BIT);
+
+		/* Wait until both status registers are clear. */
+		ret = readx_poll_timeout(scpsys_domain_is_fully_off, pd, tmp, tmp,
+					 MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+	} else {
+		regmap_clear_bits(scpsys->base, pd->data->ctl_offs,
+				  PWR_ON_2ND_BIT);
+		regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
+
+		/* wait until PWR_ACK = 0 */
+		ret = readx_poll_timeout(scpsys_domain_is_on, pd, tmp, !tmp,
+					 MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+	}
 	if (ret < 0)
 		return ret;
 
@@ -819,11 +850,67 @@ static int scpsys_power_off_internal(struct scpsys_domain *pd)
 		ret = scpsys_ctl_pwrseq_off(pd);
 
 	if (ret < 0) {
-		/* Re-enable clocks so that next power off doesn't break the refcount */
-		int r = clk_bulk_prepare_enable(pd->num_subsys_clks, pd->subsys_clks);
+		int rollback_ret;
 
-		if (r)
-			dev_warn(scpsys->dev, "Could not re-enable clocks: %d\n", r);
+		if (!MTK_SCPD_CAPS(pd, MTK_SCPD_MT6765_DIS_PWRSEQ)) {
+			/* Preserve the generic rollback for all other domains. */
+			rollback_ret = clk_bulk_prepare_enable(pd->num_subsys_clks,
+							       pd->subsys_clks);
+			if (rollback_ret)
+				dev_warn(scpsys->dev,
+					 "Could not re-enable clocks: %d\n",
+					 rollback_ret);
+			return ret;
+		}
+
+		/*
+		 * MT6765 DIS may have cleared PWR_RST_B/PWR_ON and raised
+		 * PWR_ISO/PWR_CLK_DIS before the failed power-off returned.
+		 * Restore the full power-on state and its bounded acknowledgment
+		 * before touching the MMSYS subsystem clocks.  If the power-on
+		 * acknowledgment fails, no MMSYS MMIO is attempted.
+		 */
+		rollback_ret = scpsys_ctl_pwrseq_on(pd);
+		if (rollback_ret) {
+			dev_warn(scpsys->dev,
+				 "MT6765 DIS rollback power-on failed: %d\n",
+				 rollback_ret);
+			return ret;
+		}
+
+		rollback_ret = scpsys_bus_protect_disable(pd,
+							  BUS_PROT_IGNORE_SUBCLK);
+		if (rollback_ret) {
+			dev_warn(scpsys->dev,
+				 "MT6765 DIS rollback sub-clock unprotect failed: %d\n",
+				 rollback_ret);
+			return ret;
+		}
+
+		/* The power domain is on now, so the MMSYS clocks are safe. */
+		rollback_ret = clk_bulk_prepare_enable(pd->num_subsys_clks,
+						       pd->subsys_clks);
+		if (rollback_ret) {
+			dev_warn(scpsys->dev,
+				 "MT6765 DIS rollback clock enable failed: %d\n",
+				 rollback_ret);
+			return ret;
+		}
+
+		/* Re-enable SRAM before releasing the regular bus protection. */
+		rollback_ret = scpsys_sram_enable(pd);
+		if (rollback_ret) {
+			dev_warn(scpsys->dev,
+				 "MT6765 DIS rollback SRAM enable failed: %d\n",
+				 rollback_ret);
+			return ret;
+		}
+
+		rollback_ret = scpsys_bus_protect_disable(pd, 0);
+		if (rollback_ret)
+			dev_warn(scpsys->dev,
+				 "MT6765 DIS rollback bus unprotect failed: %d\n",
+				 rollback_ret);
 
 		return ret;
 	}
@@ -998,6 +1085,20 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
 				 "%pOF: A default off power domain has been ON\n", node);
 	} else if (MTK_SCPD_CAPS(pd, MTK_SCPD_ALWAYS_ON)) {
 		pd->genpd.flags |= GENPD_FLAG_ALWAYS_ON;
+	}
+
+	/* Firmware framebuffers cannot restore the display pipeline on resume. */
+	if (pd->data == &scpsys_domain_data_mt6765[MT6765_POWER_DOMAIN_DISP] &&
+	    MTK_SCPD_CAPS(pd, MTK_SCPD_MT6765_DIS_PWRSEQ)) {
+		struct device_node *fb = NULL;
+
+		while ((fb = of_find_compatible_node(fb, NULL, "simple-framebuffer"))) {
+			if (of_device_is_available(fb)) {
+				pd->genpd.flags |= GENPD_FLAG_ALWAYS_ON;
+				of_node_put(fb);
+				break;
+			}
+		}
 	}
 
 	if (MTK_SCPD_CAPS(pd, MTK_SCPD_ACTIVE_WAKEUP))
