@@ -102,6 +102,17 @@ static int lenovo_tb_x606f_panel_on(struct lenovo_tb_x606f_panel *ctx)
 			 "DCS 0x0a power-mode read returned %zd bytes, expected exactly 1\n",
 			 ret);
 
+	/*
+	 * The vendor backlight path selects page 0x23 and then sends a
+	 * separate short 0x90 duty.  The seven-byte init write above is not
+	 * that duty, so replay the stock 0x7a level after every reset while
+	 * DSI is still in command mode.
+	 */
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x50, 0x5a, 0x23);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x90, 0x7a);
+	if (dsi_ctx.accum_err)
+		return dsi_ctx.accum_err;
+
 	return 0;
 }
 
