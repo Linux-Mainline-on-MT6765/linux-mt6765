@@ -221,7 +221,7 @@ static struct regmap *scpsys_bus_protect_get_regmap(struct scpsys_domain *pd,
 	struct scpsys *scpsys = pd->scpsys;
 	unsigned short block_idx = scpsys->bus_prot_index[bpd->bus_prot_block];
 
-	return scpsys->bus_prot[block_idx];
+	return block_idx == U8_MAX ? NULL : scpsys->bus_prot[block_idx];
 }
 
 static struct regmap *scpsys_bus_protect_get_sta_regmap(struct scpsys_domain *pd,
@@ -230,7 +230,7 @@ static struct regmap *scpsys_bus_protect_get_sta_regmap(struct scpsys_domain *pd
 	struct scpsys *scpsys = pd->scpsys;
 	int block_idx = scpsys->bus_prot_index[bpd->bus_prot_sta_block];
 
-	return scpsys->bus_prot[block_idx];
+	return block_idx == U8_MAX ? NULL : scpsys->bus_prot[block_idx];
 }
 
 static int scpsys_bus_protect_clear(struct scpsys_domain *pd,
@@ -241,6 +241,9 @@ static int scpsys_bus_protect_clear(struct scpsys_domain *pd,
 	u32 sta_mask = bpd->bus_prot_sta_mask;
 	u32 expected_ack;
 	u32 val;
+
+	if (!regmap || !sta_regmap)
+		return -ENODEV;
 
 	expected_ack = (bpd->bus_prot_sta_block == BUS_PROT_BLOCK_INFRA_NAO ? sta_mask : 0);
 
@@ -264,6 +267,9 @@ static int scpsys_bus_protect_set(struct scpsys_domain *pd,
 	struct regmap *regmap = scpsys_bus_protect_get_regmap(pd, bpd);
 	u32 sta_mask = bpd->bus_prot_sta_mask;
 	u32 val;
+
+	if (!regmap || !sta_regmap)
+		return -ENODEV;
 
 	if (bpd->flags & BUS_PROT_REG_UPDATE)
 		regmap_set_bits(regmap, bpd->bus_prot_set, bpd->bus_prot_set_clr_mask);
@@ -1093,7 +1099,20 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
 		struct device_node *fb = NULL;
 
 		while ((fb = of_find_compatible_node(fb, NULL, "simple-framebuffer"))) {
-			if (of_device_is_available(fb)) {
+			struct of_phandle_args args;
+			bool linked = false;
+
+			if (!of_device_is_available(fb))
+				continue;
+			for (int i = 0; !of_parse_phandle_with_args(fb, "power-domains",
+							    "#power-domain-cells", i, &args); i++) {
+				linked = (args.np == scpsys->dev->of_node && args.args_count == 1 &&
+					  args.args[0] == MT6765_POWER_DOMAIN_DISP) || args.np == node;
+				of_node_put(args.np);
+				if (linked)
+					break;
+			}
+			if (linked) {
 				pd->genpd.flags |= GENPD_FLAG_ALWAYS_ON;
 				of_node_put(fb);
 				break;
@@ -1231,6 +1250,23 @@ static void scpsys_domain_cleanup(struct scpsys *scpsys, u8 *domains_idx,
 	}
 }
 
+static struct device_node *scpsys_find_property_node(struct device_node *np,
+						       const char *property)
+{
+	struct device_node *found;
+
+	if (of_find_property(np, property, NULL))
+		return of_node_get(np);
+
+	for_each_child_of_node_scoped(np, child) {
+		found = scpsys_find_property_node(child, property);
+		if (found)
+			return found;
+	}
+
+	return NULL;
+}
+
 static int scpsys_get_bus_protection_legacy(struct device *dev, struct scpsys *scpsys)
 {
 	const u8 bp_blocks[3] = {
@@ -1253,8 +1289,7 @@ static int scpsys_get_bus_protection_legacy(struct device *dev, struct scpsys *s
 	 * this makes it then possible to allocate the array of bus_prot
 	 * regmaps and convert all to the new style handling.
 	 */
-	of_node_get(np);
-	node = of_find_node_with_property(np, "mediatek,infracfg");
+	node = scpsys_find_property_node(np, "mediatek,infracfg");
 	if (node) {
 		regmap[0] = syscon_regmap_lookup_by_phandle(node, "mediatek,infracfg");
 		num_regmaps++;
@@ -1270,8 +1305,7 @@ static int scpsys_get_bus_protection_legacy(struct device *dev, struct scpsys *s
 		regmap[0] = NULL;
 	}
 
-	of_node_get(np);
-	node = of_find_node_with_property(np, "mediatek,smi");
+	node = scpsys_find_property_node(np, "mediatek,smi");
 	if (node) {
 		smi_np = of_parse_phandle(node, "mediatek,smi", 0);
 		if (!smi_np) {
@@ -1294,8 +1328,7 @@ static int scpsys_get_bus_protection_legacy(struct device *dev, struct scpsys *s
 		regmap[1] = NULL;
 	}
 
-	of_node_get(np);
-	node = of_find_node_with_property(np, "mediatek,infracfg-nao");
+	node = scpsys_find_property_node(np, "mediatek,infracfg-nao");
 	if (node) {
 		regmap[2] = syscon_regmap_lookup_by_phandle(node, "mediatek,infracfg-nao");
 		num_regmaps++;
@@ -1495,6 +1528,7 @@ static int scpsys_probe(struct platform_device *pdev)
 	if (!added_pds_idx)
 		return -ENOMEM;
 
+	memset(scpsys->bus_prot_index, U8_MAX, sizeof(scpsys->bus_prot_index));
 	scpsys->dev = dev;
 	scpsys->soc_data = soc;
 
@@ -1541,6 +1575,24 @@ static int scpsys_probe(struct platform_device *pdev)
 	if (ret) {
 		dev_dbg(dev, "no power domains present\n");
 		return ret;
+	}
+
+	/* Validate the whole table before changing the state of any domain. */
+	for (int i = 0; i < num_added_pds; i++) {
+		struct scpsys_domain *pd = to_scpsys_domain(scpsys->domains[added_pds_idx[i]]);
+
+		for (int j = 0; j < SPM_MAX_BUS_PROT_DATA; j++) {
+			const struct scpsys_bus_prot_data *bpd = &pd->data->bp_cfg[j];
+
+			if (!bpd->bus_prot_set_clr_mask)
+				continue;
+			if (!scpsys_bus_protect_get_regmap(pd, bpd) ||
+			    !scpsys_bus_protect_get_sta_regmap(pd, bpd)) {
+				dev_err(dev, "%s: missing bus protection regmap\n", pd->genpd.name);
+				ret = -ENODEV;
+				goto err_cleanup_domains;
+			}
+		}
 	}
 
 	/*
