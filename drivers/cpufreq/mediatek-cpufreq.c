@@ -850,11 +850,12 @@ static const struct mtk_cpufreq_platform_data mt8516_platform_data = {
 
 /* List of machines supported by this driver */
 static const struct of_device_id mtk_cpufreq_machines[] __initconst __maybe_unused = {
+	{ .compatible = "lenovo,tb-x606f", .data = &mt6765_platform_data },
 	{ .compatible = "lenovo,tbx306x", .data = &x306x_platform_data },
 	{ .compatible = "mediatek,mt2701", .data = &mt2701_platform_data },
 	{ .compatible = "mediatek,mt2712", .data = &mt2701_platform_data },
-	{ .compatible = "mediatek,mt6765", .data = &mt6765_platform_data },
-	{ .compatible = "mediatek,mt8768", .data = &mt6765_platform_data },
+	{ .compatible = "mediatek,mt6765", .data = &x306x_platform_data },
+	{ .compatible = "mediatek,mt8768", .data = &x306x_platform_data },
 	{ .compatible = "mediatek,mt7622", .data = &mt7622_platform_data },
 	{ .compatible = "mediatek,mt7623", .data = &mt7623_platform_data },
 	{ .compatible = "mediatek,mt7988a", .data = &mt7988_platform_data },

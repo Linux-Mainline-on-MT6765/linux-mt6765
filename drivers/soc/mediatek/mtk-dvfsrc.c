@@ -868,21 +868,24 @@ static int dvfsrc_legacy_start_mt6765(struct mtk_dvfsrc *dvfsrc)
 	long status;
 	u32 i;
 
+	if (!of_machine_is_compatible("lenovo,tb-x606f"))
+		return -ENODEV;
+
 	arm_smccc_smc(MTK_SIP_SPM_VCOREFS_ARGS, SPM_VCOREFS_INIT,
 		      0, 0, 0, 0, 0, 0, &res);
 	arm_smccc_smc(MTK_SIP_SPM_VCOREFS_ARGS, SPM_VCOREFS_START,
 		      SPM_FLAG_RUN_COMMON_SCENARIO, 0, 0, 0, 0, 0, &res);
-
-	for (i = 0; i < ARRAY_SIZE(dvfsrc_mt6765_lp4x_3200_init); i++)
-		writel(dvfsrc_mt6765_lp4x_3200_init[i].value,
-		       dvfsrc->regs + dvfsrc_mt6765_lp4x_3200_init[i].offset);
 
 	arm_smccc_smc(MTK_SIP_SPM_FIRMWARE_STATUS, 0, 0, 0, 0, 0, 0, 0, &res);
 	status = res.a0;
 	dev_info(dvfsrc->dev, "legacy VCOREFS start, firmware status %ld\n",
 		 status);
 	if (status != SPM_FIRMWARE_RUNNING)
-		dev_warn(dvfsrc->dev, "SPM firmware did not start\n");
+		return dev_err_probe(dvfsrc->dev, -EIO, "SPM firmware did not start\n");
+
+	for (i = 0; i < ARRAY_SIZE(dvfsrc_mt6765_lp4x_3200_init); i++)
+		writel(dvfsrc_mt6765_lp4x_3200_init[i].value,
+		       dvfsrc->regs + dvfsrc_mt6765_lp4x_3200_init[i].offset);
 
 	return 0;
 }

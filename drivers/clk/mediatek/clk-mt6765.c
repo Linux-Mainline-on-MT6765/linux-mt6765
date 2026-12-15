@@ -794,8 +794,14 @@ static const struct mtk_pll_data plls[] = {
  * and never start. This has to be done before the secondary CPUs are brought
  * up, so it cannot wait for the platform driver.
  */
+static bool mt6765_pll_handoff_done;
+
 static void mt6765_apmixed_pll_handoff(void __iomem *base)
 {
+	if (!of_machine_is_compatible("lenovo,tb-x606f") || mt6765_pll_handoff_done)
+		return;
+	mt6765_pll_handoff_done = true;
+
 	writel(readl(base + AP_PLL_CON3) & 0xFFFFFFE1, base + AP_PLL_CON3);
 	writel(readl(base + PLLON_CON0) & 0x01041041, base + PLLON_CON0);
 	writel(readl(base + PLLON_CON1) & 0x01041041, base + PLLON_CON1);
