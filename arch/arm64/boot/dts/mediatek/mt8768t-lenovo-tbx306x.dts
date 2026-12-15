@@ -1479,3 +1479,7 @@ pmic@34 {
 &uart0 {
 	status = "okay";
 };
+
+&tb_gpu {
+	status = "okay";
+};
