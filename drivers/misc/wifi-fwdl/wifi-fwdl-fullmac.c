@@ -259,11 +259,6 @@ extern const u8 wifi_patch_end[];
 /* Set by consys-init after its own reset/ROM-patch sequence in this boot. */
 extern bool consys_init_ready;
 
-/* Set by stp-wifi only after FUNC_CTRL(WMT,1) and FUNC_CTRL(WIFI,1) both
- * succeeded.  WPDMA/CMD_RESULT does not work before the Wi-Fi func is on.
- */
-extern bool stp_wifi_enabled;
-
 struct fwdl_txd {
 	u32 sdptr0;
 	u32 w1;			/* SDLen0[15:0] | LastSec0 | DMADONE */
@@ -1189,9 +1184,9 @@ static void wfwdl_dump_rx(const char *tag, const u8 *buf, u16 rx_len,
 
 /* Check CONSYS startup without blocking the initcall: consys-init probes
  * later and resets the MCU even if the ready value survived a warm reboot.
- * [CODE] stp_wifi_enabled belongs to the legacy STP loopback WMT client;
- * monolithic wifi-fwdl owns the active Wi-Fi CONSYS/FWDL path and must not
- * block on that client. */
+ * The legacy STP loopback WMT client is not part of this route; monolithic
+ * wifi-fwdl owns the active Wi-Fi CONSYS/FWDL path and must not block on
+ * that client. */
 static int wait_consys_ready(struct wfwdl *w)
 {
 	if (!consys_init_ready)
@@ -5864,14 +5859,14 @@ static int wfwdl_probe(struct platform_device *pdev)
 	 */
 	ret = wait_consys_ready(w);
 	if (ret) {
-		pr_crit("WFWD: CONSYS not ready init=%d stp_wifi=%d mcu+0x600=0x%x, deferring probe\n",
-			consys_init_ready, stp_wifi_enabled,
+		pr_crit("WFWD: CONSYS not ready init=%d mcu+0x600=0x%x, deferring probe\n",
+			consys_init_ready,
 			readl(w->consys_mcu + CONSYS_MCU_READY_OFF));
 		ret = -EPROBE_DEFER;
 		goto err_unmap;
 	}
-	pr_crit("WFWD: CONSYS ready init=%d stp_wifi=%d mcu+0x600=0x%x, continuing\n",
-		consys_init_ready, stp_wifi_enabled,
+	pr_crit("WFWD: CONSYS ready init=%d mcu+0x600=0x%x, continuing\n",
+		consys_init_ready,
 		readl(w->consys_mcu + CONSYS_MCU_READY_OFF));
 	if ((rd(w, CONNAC_SW_SYNC0) & WIFI_READY_MASK) == WIFI_READY_MASK) {
 		pr_crit("WFWD: Wi-Fi already ready, refusing re-download\n");
