@@ -1095,7 +1095,11 @@ static void mtk_dsi_cmdq(struct mtk_dsi *dsi, const struct mipi_dsi_msg *msg)
 	else
 		config = (msg->tx_len > 2) ? LONG_PACKET : SHORT_PACKET;
 
-	if (!(msg->flags & MIPI_DSI_MSG_USE_LPM))
+	/*
+	 * DCS reads must be sent in low-power (LPDT) mode without HSTX,
+	 * otherwise panels answer with garbage or do not respond at all.
+	 */
+	if (!MTK_DSI_HOST_IS_READ(type) && !(msg->flags & MIPI_DSI_MSG_USE_LPM))
 		config |= HSTX;
 
 	if (msg->tx_len > 2) {
