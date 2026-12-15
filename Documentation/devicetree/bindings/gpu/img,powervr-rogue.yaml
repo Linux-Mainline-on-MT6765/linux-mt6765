@@ -29,6 +29,11 @@ properties:
           - const: img,img-rogue
       - items:
           - enum:
+              - mediatek,mt6765-gpu
+          - const: img,img-ge8320
+          - const: img,img-rogue
+      - items:
+          - enum:
               - ti,am62-gpu
           - const: img,img-axe-1-16m
           # This deprecated element must be kept around to allow old kernels to
@@ -93,6 +98,13 @@ properties:
   resets:
     maxItems: 1
 
+  '#cooling-cells':
+    const: 2
+
+  operating-points-v2: true
+
+  gpu-supply: true
+
 required:
   - compatible
   - reg
@@ -108,6 +120,7 @@ allOf:
         compatible:
           contains:
             enum:
+              - mediatek,mt6765-gpu
               - spacemit,k1-gpu
               - spacemit,k3-gpu
               - ti,am62-gpu
@@ -155,6 +168,7 @@ allOf:
             enum:
               - img,img-bxs-4-64
               - img,img-ge7800
+              - img,img-ge8320
               - img,img-gx6250
     then:
       properties:

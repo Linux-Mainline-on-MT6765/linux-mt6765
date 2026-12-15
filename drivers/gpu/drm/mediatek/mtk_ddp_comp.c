@@ -11,6 +11,7 @@
 #include <linux/of_address.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/reset.h>
 #include <linux/soc/mediatek/mtk-cmdq.h>
 #include <drm/drm_print.h>
 
@@ -21,13 +22,7 @@
 #include "mtk_plane.h"
 
 
-#define DISP_REG_DITHER_EN			0x0000
-#define DITHER_EN				BIT(0)
-#define DISP_REG_DITHER_CFG			0x0020
-#define DITHER_RELAY_MODE			BIT(0)
-#define DITHER_ENGINE_EN			BIT(1)
 #define DISP_DITHERING				BIT(2)
-#define DISP_REG_DITHER_SIZE			0x0030
 #define DISP_REG_DITHER_5			0x0114
 #define DISP_REG_DITHER_7			0x011c
 #define DISP_REG_DITHER_15			0x013c
@@ -151,33 +146,6 @@ void mtk_dither_set_common(void __iomem *regs, struct cmdq_client_reg *cmdq_reg,
 	}
 }
 
-static void mtk_dither_config(struct device *dev, unsigned int w,
-			      unsigned int h, unsigned int vrefresh,
-			      unsigned int bpc, struct cmdq_pkt *cmdq_pkt)
-{
-	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
-
-	mtk_ddp_write(cmdq_pkt, w << 16 | h, &priv->cmdq_reg, priv->regs, DISP_REG_DITHER_SIZE);
-	mtk_ddp_write(cmdq_pkt, DITHER_RELAY_MODE, &priv->cmdq_reg, priv->regs,
-		      DISP_REG_DITHER_CFG);
-	mtk_dither_set_common(priv->regs, &priv->cmdq_reg, bpc, DISP_REG_DITHER_CFG,
-			      DITHER_ENGINE_EN, cmdq_pkt);
-}
-
-static void mtk_dither_start(struct device *dev)
-{
-	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
-
-	writel(DITHER_EN, priv->regs + DISP_REG_DITHER_EN);
-}
-
-static void mtk_dither_stop(struct device *dev)
-{
-	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
-
-	writel_relaxed(0x0, priv->regs + DISP_REG_DITHER_EN);
-}
-
 static void mtk_dither_set(struct device *dev, unsigned int bpc,
 			   unsigned int cfg, struct cmdq_pkt *cmdq_pkt)
 {
@@ -295,8 +263,8 @@ static const struct mtk_ddp_comp_funcs ddp_color = {
 };
 
 static const struct mtk_ddp_comp_funcs ddp_dither = {
-	.clk_enable = mtk_ddp_clk_enable,
-	.clk_disable = mtk_ddp_clk_disable,
+	.clk_enable = mtk_dither_clk_enable,
+	.clk_disable = mtk_dither_clk_disable,
 	.config = mtk_dither_config,
 	.start = mtk_dither_start,
 	.stop = mtk_dither_stop,
@@ -317,6 +285,8 @@ static const struct mtk_ddp_comp_funcs ddp_dsc = {
 };
 
 static const struct mtk_ddp_comp_funcs ddp_dsi = {
+	.clk_enable = mtk_dsi_ddp_clk_enable,
+	.clk_disable = mtk_dsi_ddp_clk_disable,
 	.start = mtk_dsi_ddp_start,
 	.stop = mtk_dsi_ddp_stop,
 	.encoder_index = mtk_dsi_encoder_index,
@@ -628,6 +598,11 @@ static void mtk_ddp_comp_put_device(void *_dev)
 	put_device(dev);
 }
 
+static void mtk_ddp_comp_reset_put(void *reset)
+{
+	reset_control_put(reset);
+}
+
 static void mtk_ddp_comp_clk_put(void *_clk)
 {
 	struct clk *clk = _clk;
@@ -667,10 +642,21 @@ int mtk_ddp_comp_init(struct device *dev, struct device_node *node, struct mtk_d
 	if (ret)
 		return ret;
 
+	/* The DSI resets itself as it powers on: see mtk_dsi_poweron() */
+	if (type != MTK_DSI) {
+		comp->reset = of_reset_control_get_optional_exclusive(node, NULL);
+		if (IS_ERR(comp->reset))
+			return PTR_ERR(comp->reset);
+		ret = devm_add_action_or_reset(dev, mtk_ddp_comp_reset_put, comp->reset);
+		if (ret)
+			return ret;
+	}
+
 	if (type == MTK_DISP_AAL ||
 	    type == MTK_DISP_BLS ||
 	    type == MTK_DISP_CCORR ||
 	    type == MTK_DISP_COLOR ||
+	    type == MTK_DISP_DITHER ||
 	    type == MTK_DISP_GAMMA ||
 	    type == MTK_DISP_MERGE ||
 	    type == MTK_DISP_OVL ||

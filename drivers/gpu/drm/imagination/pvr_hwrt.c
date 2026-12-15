@@ -233,6 +233,7 @@ hwrt_init_common_fw_structure(struct pvr_file *pvr_file,
 	struct drm_pvr_create_hwrt_geom_data_args *geom_data_args = &args->geom_data_args;
 	struct pvr_device *pvr_dev = pvr_file->pvr_dev;
 	struct pvr_rt_mtile_info info;
+	bool use_v2_layout = false;
 	int err;
 
 	err = PVR_FEATURE_VALUE(pvr_dev, tile_size_x, &info.tile_size_x);
@@ -247,18 +248,25 @@ hwrt_init_common_fw_structure(struct pvr_file *pvr_file,
 	info.num_tiles_y = DIV_ROUND_UP(args->height, info.tile_size_y);
 
 	if (PVR_HAS_FEATURE(pvr_dev, simple_parameter_format_version)) {
-		u32 parameter_format;
+		u32 parameter_format = 0;
 
 		err = PVR_FEATURE_VALUE(pvr_dev, simple_parameter_format_version,
 					&parameter_format);
 		if (WARN_ON(err))
 			return err;
 
-		WARN_ON(parameter_format != 2);
-
 		/*
-		 * Set up 16 macrotiles with a multiple of 2x2 tiles per macrotile, which is
-		 * aligned to a tile group.
+		 * Simple parameter format version 2 uses 2x2 tile groups and a
+		 * 4x4 grid of macrotiles. Version 1 uses a single macrotile
+		 * spanning the whole render target.
+		 */
+		use_v2_layout = (parameter_format == 2);
+	}
+
+	if (use_v2_layout) {
+		/*
+		 * Set up 16 macrotiles with a multiple of 2x2 tiles per macrotile,
+		 * which is aligned to a tile group.
 		 */
 		info.mtile_x[0] = DIV_ROUND_UP(info.num_tiles_x, 8) * 2;
 		info.mtile_y[0] = DIV_ROUND_UP(info.num_tiles_y, 8) * 2;
@@ -268,6 +276,21 @@ hwrt_init_common_fw_structure(struct pvr_file *pvr_file,
 		info.mtile_y[2] = 0;
 		info.tile_max_x = round_up(info.num_tiles_x, 2) - 1;
 		info.tile_max_y = round_up(info.num_tiles_y, 2) - 1;
+	} else if (PVR_HAS_FEATURE(pvr_dev, simple_parameter_format_version)) {
+		/*
+		 * Version 1 of the simple parameter format uses a single
+		 * macrotile spanning the whole render target. This matches how
+		 * the userspace driver sizes its region header/tail pointer
+		 * arrays (one macrotile, one entry per tile).
+		 */
+		info.mtile_x[0] = info.num_tiles_x;
+		info.mtile_y[0] = info.num_tiles_y;
+		info.mtile_x[1] = 0;
+		info.mtile_y[1] = 0;
+		info.mtile_x[2] = 0;
+		info.mtile_y[2] = 0;
+		info.tile_max_x = info.num_tiles_x - 1;
+		info.tile_max_y = info.num_tiles_y - 1;
 	} else {
 		/* Set up 16 macrotiles with a multiple of 4x4 tiles per macrotile. */
 		info.mtile_x[0] = round_up(DIV_ROUND_UP(info.num_tiles_x, 4), 4);
@@ -359,7 +382,7 @@ hwrt_data_init_fw_structure(struct pvr_file *pvr_file,
 {
 	struct drm_pvr_create_hwrt_geom_data_args *geom_data_args = &args->geom_data_args;
 	struct pvr_device *pvr_dev = pvr_file->pvr_dev;
-	struct rogue_fwif_rta_ctl *rta_ctl;
+	struct rogue_fwif_rta_ctl *rta_ctl = &hwrt_data->data.rta_ctl;
 	int err;
 
 	pvr_fw_object_get_fw_addr(hwrt->common_fw_obj,
@@ -378,13 +401,9 @@ hwrt_data_init_fw_structure(struct pvr_file *pvr_file,
 	hwrt_data->data.macrotile_array_dev_addr = rt_data_args->macrotile_array_dev_addr;
 	hwrt_data->data.rgn_header_dev_addr = rt_data_args->region_header_dev_addr;
 
-	rta_ctl = &hwrt_data->data.rta_ctl;
-
-	rta_ctl->render_target_index = 0;
-	rta_ctl->active_render_targets = 0;
-	rta_ctl->valid_render_targets_fw_addr = 0;
-	rta_ctl->rta_num_partial_renders_fw_addr = 0;
-	rta_ctl->max_rts = args->layers;
+	*rta_ctl = (struct rogue_fwif_rta_ctl){
+		.max_rts = args->layers,
+	};
 
 	if (args->layers > 1) {
 		err = pvr_fw_object_create(pvr_dev, args->layers * SRTC_ENTRY_SIZE,

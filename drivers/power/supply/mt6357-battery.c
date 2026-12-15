@@ -20,6 +20,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
 #include <linux/property.h>
@@ -551,6 +552,25 @@ static int mt6357_battery_probe(struct platform_device *pdev)
 	struct power_supply_config psy_cfg = {};
 	struct mt6357_battery *di;
 	int ret;
+
+	/* The MFD also supports a different gauge described by its own node. */
+	if (!dev_of_node(dev))
+		return -ENODEV;
+
+	/* Both implementations own the same FGADC registers. */
+	{
+		struct device_node *parent = of_get_parent(dev_of_node(dev));
+		struct device_node *sibling;
+
+		for_each_available_child_of_node(parent, sibling) {
+			if (of_device_is_compatible(sibling, "mediatek,mt6357-fuel-gauge")) {
+				of_node_put(sibling);
+				of_node_put(parent);
+				return dev_err_probe(dev, -EINVAL, "multiple MT6357 gauges enabled\n");
+			}
+		}
+		of_node_put(parent);
+	}
 
 	di = devm_kzalloc(dev, sizeof(*di), GFP_KERNEL);
 	if (!di)

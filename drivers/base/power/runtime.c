@@ -719,6 +719,13 @@ static int rpm_suspend(struct device *dev, int rpmflags)
 		goto out;
 	}
 
+	/*
+	 * The device has reached RPM_SUSPENDED.  Let the PM domain re-check
+	 * whether it can be powered off now that this completion is visible.
+	 */
+	if (dev->pm_domain && dev->pm_domain->runtime_suspend_complete)
+		dev->pm_domain->runtime_suspend_complete(dev);
+
 	if (dev->power.irq_safe)
 		goto out;
 

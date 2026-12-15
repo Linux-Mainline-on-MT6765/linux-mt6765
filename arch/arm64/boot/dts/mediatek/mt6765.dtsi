@@ -14,6 +14,7 @@
 #include <dt-bindings/memory/mt6765-larb-port.h>
 #include <dt-bindings/power/mediatek,mt6765-power.h>
 #include <dt-bindings/reset/mediatek,mt6765-resets.h>
+#include <dt-bindings/reset/mediatek,mt6765-infracfg.h>
 
 / {
 	compatible = "mediatek,mt6765";
@@ -273,20 +274,39 @@
 		interrupts = <GIC_PPI 7 IRQ_TYPE_LEVEL_LOW>;
 	};
 
+	gpu_opp_table: opp-table-gpu {
+		compatible = "operating-points-v2";
+
+		opp-400000000 {
+			opp-hz = /bits/ 64 <400000000>;
+			opp-microvolt = <650000>;
+		};
+
+		opp-500000000 {
+			opp-hz = /bits/ 64 <500000000>;
+			opp-microvolt = <700000>;
+		};
+
+		opp-680000000 {
+			opp-hz = /bits/ 64 <680000000>;
+			opp-microvolt = <800000>;
+		};
+	};
+
 	soc {
 		#address-cells = <2>;
 		#size-cells = <2>;
 		compatible = "simple-bus";
 		ranges;
 
-		soc_data: efuse@08000000 {
+		soc_data: efuse@8000000 {
 			compatible = "mediatek,efuse";
 			reg = <0 0x08000000 0 0x10>;
 			#address-cells = <1>;
 			#size-cells = <1>;
 		};
 
-		gic: interrupt-controller@0c000000 {
+		gic: interrupt-controller@c000000 {
 			compatible = "arm,gic-v3";
 			reg = <0 0x0c000000 0 0x040000>,
 			      <0 0x0c100000 0 0x200000>,
@@ -306,6 +326,7 @@
 		};
 
 		infracfg: clock-controller@10001000 {
+			#reset-cells = <1>;
 			compatible = "mediatek,mt6765-infracfg", "syscon";
 			reg = <0 0x10001000 0 0x1000>;
 			interrupts = <GIC_SPI 147 IRQ_TYPE_EDGE_RISING>;
@@ -376,6 +397,7 @@
 
 				power-domain@MT6765_POWER_DOMAIN_DISP {
 					reg = <MT6765_POWER_DOMAIN_DISP>;
+					mediatek,infracfg = <&infracfg>;
 					#address-cells = <1>;
 					#size-cells = <0>;
 					#power-domain-cells = <1>;
@@ -389,6 +411,8 @@
 
 					power-domain@MT6765_POWER_DOMAIN_ISP {
 						reg = <MT6765_POWER_DOMAIN_ISP>;
+						mediatek,infracfg = <&infracfg>;
+						mediatek,smi = <&smi_common>;
 						#power-domain-cells = <0>;
 
 						clocks = <&imgsys CLK_IMG_LARB2>,
@@ -398,6 +422,8 @@
 
 					power-domain@MT6765_POWER_DOMAIN_CAM {
 						reg = <MT6765_POWER_DOMAIN_CAM>;
+						mediatek,infracfg = <&infracfg>;
+						mediatek,smi = <&smi_common>;
 						#power-domain-cells = <0>;
 
 						clocks = <&camsys CLK_CAM_LARB3>,
@@ -432,8 +458,12 @@
 					#size-cells = <0>;
 					#power-domain-cells = <1>;
 
+					clocks = <&topckgen CLK_TOP_MFG_SEL>;
+					clock-names = "mfg";
+
 					power-domain@MT6765_POWER_DOMAIN_MFG {
 						reg = <MT6765_POWER_DOMAIN_MFG>;
+						mediatek,infracfg = <&infracfg>;
 						#address-cells = <1>;
 						#size-cells = <0>;
 						#power-domain-cells = <1>;
@@ -451,6 +481,7 @@
 		};
 
 		watchdog: reset-controller@10007000 {
+			#reset-cells = <1>;
 			compatible = "mediatek,mt6765-wdt",
 				     "mediatek,mt6589-wdt";
 			reg = <0 0x10007000 0 0x100>;
@@ -935,6 +966,14 @@
 			#address-cells = <1>;
 			#size-cells = <1>;
 
+			thermal_calibration: thermal-calibration@180 {
+				reg = <0x180 0xc>;
+			};
+
+			svs_calibration: svs-calibration@580 {
+				reg = <0x580 0x38>;
+			};
+
 			socinfo-data1@4c {
 				reg = <0x04c 0x4>;
 			};
@@ -978,6 +1017,25 @@
 				clock-names = "ref", "da_ref";
 				#phy-cells = <1>;
 			};
+		};
+
+		tb_gpu: gpu@13000000 {
+			compatible = "mediatek,mt6765-gpu", "img,img-ge8320",
+				     "img,img-rogue";
+			reg = <0 0x13000000 0 0x80000>;
+			interrupts = <GIC_SPI 259 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&topckgen CLK_TOP_MFG_SEL>;
+			clock-names = "core";
+			assigned-clocks = <&topckgen CLK_TOP_MFG_SEL>,
+						  <&apmixed CLK_APMIXED_MFGPLL>;
+			assigned-clock-parents = <&topckgen CLK_TOP_MFGPLL>;
+			assigned-clock-rates = <0>, <400000000>;
+			power-domains = <&spm MT6765_POWER_DOMAIN_MFG>,
+					<&spm MT6765_POWER_DOMAIN_MFG_CORE0>;
+			power-domain-names = "a", "b";
+			operating-points-v2 = <&gpu_opp_table>;
+			#cooling-cells = <2>;
+			status = "disabled";
 		};
 
 		mmsys: clock-controller@14000000 {
@@ -1206,7 +1264,7 @@
 
 			clocks = <&mmsys CLK_MM_SMI_IMG>,
 				 <&imgsys CLK_IMG_LARB2>;
-			clock-names = "apb", "smi", "gals";
+			clock-names = "apb", "smi";
 
 			power-domains = <&spm MT6765_POWER_DOMAIN_ISP>;
 
@@ -1254,6 +1312,208 @@
 
 			mediatek,smi = <&smi_common>;
 			mediatek,larb-id = <3>;
+		};
+
+
+		cirq: interrupt-controller@10204000 {
+			compatible = "mediatek,mt6765-cirq", "mediatek,mtk-cirq";
+			reg = <0 0x10204000 0 0x400>;
+			#interrupt-cells = <3>;
+			interrupt-controller;
+			interrupt-parent = <&sysirq>;
+			mediatek,ext-irq-range = <72 280>;
+			status = "disabled";
+		};
+
+		mcdi: mcdi@10480000 {
+			compatible = "mediatek,mt6765-mcdi";
+			reg = <0 0x10480000 0 0x100>;
+			status = "disabled";
+		};
+
+		thermal: thermal-sensor@1100b000 {
+			compatible = "mediatek,mt6765-thermal";
+			reg = <0 0x1100b000 0 0xc00>;
+			interrupts = <GIC_SPI 78 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&infracfg CLK_IFR_THERM>,
+				 <&infracfg CLK_IFR_AUXADC>;
+			clock-names = "therm", "auxadc";
+			resets = <&infracfg MT6765_INFRA_RST0_THERM_SW_RST>;
+			mediatek,auxadc = <&auxadc>;
+			mediatek,apmixedsys = <&apmixed>;
+			nvmem-cells = <&thermal_calibration>;
+			nvmem-cell-names = "calibration-data";
+			#thermal-sensor-cells = <1>;
+			status = "disabled";
+		};
+
+		svs: svs@1100bc00 {
+			compatible = "mediatek,mt6765-svs";
+			reg = <0 0x1100bc00 0 0x400>;
+			interrupts = <GIC_SPI 125 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&infracfg CLK_IFR_THERM>;
+			clock-names = "main";
+			nvmem-cells = <&svs_calibration>,
+				      <&thermal_calibration>;
+			nvmem-cell-names = "svs-calibration-data",
+					   "t-calibration-data";
+			status = "disabled";
+		};
+
+		tb_wifi: wifi@18000000 {
+			compatible = "mediatek,wifi";
+			reg = <0 0x18000000 0 0x100000>;
+			interrupts = <GIC_SPI 268 IRQ_TYPE_LEVEL_LOW>;
+			status = "disabled";
+		};
+
+		tb_btif: serial@1100c000 {
+			compatible = "mediatek,mt6765-btif", "mediatek,mtk-btif";
+			reg = <0 0x1100c000 0 0x1000>;
+			reg-shift = <2>;
+			reg-io-width = <4>;
+			interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&infracfg CLK_IFR_BTIF>;
+			tx-threshold = <8>;
+			status = "disabled";
+		};
+
+		tb_consys: consys@18002000 {
+			compatible = "mediatek,mt6765-consys";
+			reg = <0 0x18002000 0 0x1000>,
+			      <0 0x10007000 0 0x100>,
+			      <0 0x10001000 0 0x1000>,
+			      <0 0x10006000 0 0x1000>,
+			      <0 0x18007000 0 0x1000>,
+			      <0 0x180b1000 0 0x1000>,
+			      <0 0x180a3000 0 0x1000>,
+			      <0 0x180a5000 0 0x800>,
+			      <0 0x180c1000 0 0x1000>,
+			      <0 0x18004000 0 0x1000>;
+			reg-names = "mcu", "top-rgu", "infracfg", "spm",
+				    "conn-hif-on", "top-misc-off", "mcu-cfg-on",
+				    "mcu-cirq", "top-misc-on", "conn-hif-pdma";
+			interrupts = <GIC_SPI 267 IRQ_TYPE_LEVEL_LOW>,
+				     <GIC_SPI 269 IRQ_TYPE_LEVEL_LOW>,
+				     <GIC_SPI 270 IRQ_TYPE_EDGE_RISING>;
+			power-domains = <&spm MT6765_POWER_DOMAIN_CONN>;
+			clocks = <&infracfg CLK_IFR_BTIF>,
+				 <&topckgen CLK_TOP_MD2_26M>,
+				 <&topckgen CLK_TOP_MD2_32K>,
+				 <&apmixed CLK_APMIXED_MDPLLGP26M>;
+			clock-names = "btif", "md2-26m", "md2-32k", "mdpll-26m";
+			resets = <&watchdog MT6765_TOPRGU_CONN_MCU_RST>;
+			reset-names = "mcu";
+			status = "disabled";
+		};
+
+		devapc: devapc@10207000 {
+			compatible = "mediatek,mt6765-devapc";
+			reg = <0 0x10207000 0 0x1000>;
+			interrupts = <GIC_SPI 142 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&infracfg CLK_IFR_DEVICE_APC>;
+			clock-names = "devapc-infra-clock";
+			status = "disabled";
+		};
+
+		rng: rng@1020f000 {
+			compatible = "mediatek,mt6765-rng", "mediatek,mt7623-rng";
+			reg = <0 0x1020f000 0 0x1000>;
+			clocks = <&infracfg CLK_IFR_TRNG>;
+			clock-names = "rng";
+			status = "disabled";
+		};
+
+		cqdma: dma-controller@10212000 {
+			compatible = "mediatek,mt6765-cqdma";
+			reg = <0 0x10212000 0 0x80>,
+			      <0 0x10212080 0 0x80>;
+			interrupts = <GIC_SPI 113 IRQ_TYPE_LEVEL_LOW>,
+				     <GIC_SPI 114 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&infracfg CLK_IFR_CQ_DMA>;
+			clock-names = "cqdma";
+			dma-channels = <2>;
+			dma-requests = <32>;
+			#dma-cells = <1>;
+			status = "disabled";
+		};
+
+		spm_sleep: sleep@10460000 {
+			compatible = "mediatek,mt6765-spm-sleep";
+			reg = <0 0x10460000 0 0x100>,
+			      <0 0x10461000 0 0x10>,
+			      <0 0x10006158 0 0x4>,
+			      <0 0x10006600 0 0x10>,
+			      <0 0x10006100 0 0x80>;
+			interrupts = <GIC_SPI 181 IRQ_TYPE_LEVEL_LOW>;
+			mediatek,wakeup-keypad = <&keypad>;
+			status = "disabled";
+		};
+
+		mipi_csi0: phy@11c10000 {
+			compatible = "mediatek,mt6765-csi-rx";
+			reg = <0 0x11c10000 0 0x2000>;
+			clocks = <&apmixed CLK_APMIXED_MIPIC0_26M>,
+				 <&apmixed CLK_APMIXED_MIPIC1_26M>;
+			phy-type = <PHY_TYPE_DPHY>;
+			#phy-cells = <0>;
+			status = "disabled";
+		};
+
+		mipi_csi2: phy@11c14000 {
+			compatible = "mediatek,mt6765-csi-rx";
+			reg = <0 0x11c14000 0 0x2000>;
+			clocks = <&apmixed CLK_APMIXED_MIPIC0_26M>,
+				 <&apmixed CLK_APMIXED_MIPIC1_26M>;
+			phy-type = <PHY_TYPE_DPHY>;
+			#phy-cells = <0>;
+			status = "disabled";
+		};
+
+		seninf: seninf@1a040000 {
+			compatible = "mediatek,mt6765-seninf";
+			reg = <0 0x1a040000 0 0x8000>;
+			clocks = <&camsys CLK_CAM_SENINF>,
+				 <&topckgen CLK_TOP_SENINF_SEL>;
+			clock-names = "camsys", "top_mux";
+			assigned-clocks = <&topckgen CLK_TOP_SENINF_SEL>;
+			assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL1_D2>;
+			power-domains = <&spm MT6765_POWER_DOMAIN_CAM>;
+			phys = <&mipi_csi0>, <&mipi_csi2>;
+			phy-names = "csi0", "csi2";
+			status = "disabled";
+		};
+
+		camsv1: camsv@1a050000 {
+			compatible = "mediatek,mt6765-camsv";
+			reg = <0 0x1a050000 0 0x1000>;
+			interrupts = <GIC_SPI 243 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&camsys CLK_CAM>,
+				 <&camsys CLK_CAMTG>,
+				 <&camsys CLK_CAMSV0>,
+				 <&camsys CLK_CAMSV1>,
+				 <&camsys CLK_CAMSV2>;
+			clock-names = "cam", "camtg", "camsv0", "camsv1", "camsv2";
+			mediatek,larb = <&smi_larb3>;
+			iommus = <&iommu M4U_PORT_CAM_SOC0>;
+			power-domains = <&spm MT6765_POWER_DOMAIN_CAM>;
+			status = "disabled";
+		};
+
+		camsv3: camsv@1a052000 {
+			compatible = "mediatek,mt6765-camsv";
+			reg = <0 0x1a052000 0 0x1000>;
+			interrupts = <GIC_SPI 241 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&camsys CLK_CAM>,
+				 <&camsys CLK_CAMTG>,
+				 <&camsys CLK_CAMSV0>,
+				 <&camsys CLK_CAMSV1>,
+				 <&camsys CLK_CAMSV2>;
+			clock-names = "cam", "camtg", "camsv0", "camsv1", "camsv2";
+			mediatek,larb = <&smi_larb3>;
+			iommus = <&iommu M4U_PORT_CAM_SOC2>;
+			power-domains = <&spm MT6765_POWER_DOMAIN_CAM>;
+			status = "disabled";
 		};
 	};
 };

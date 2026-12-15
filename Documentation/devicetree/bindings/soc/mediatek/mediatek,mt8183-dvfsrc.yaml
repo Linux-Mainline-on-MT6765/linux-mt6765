@@ -23,6 +23,7 @@ properties:
   compatible:
     oneOf:
       - enum:
+          - mediatek,mt6765-dvfsrc
           - mediatek,mt6893-dvfsrc
           - mediatek,mt8183-dvfsrc
           - mediatek,mt8195-dvfsrc
@@ -41,6 +42,10 @@ properties:
   regulators:
     type: object
     $ref: /schemas/regulator/mediatek,mt6873-dvfsrc-regulator.yaml#
+
+  dram:
+    type: object
+    $ref: /schemas/devfreq/mediatek,mt6765-dvfsrc-dram.yaml#
 
   interconnect:
     type: object

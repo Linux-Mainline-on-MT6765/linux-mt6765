@@ -303,6 +303,7 @@ enum mtk_phy_version {
  * @version:                  PHY IP Version
  */
 struct mtk_phy_pdata {
+	bool mt6765_meter;
 	bool avoid_rx_sen_degradation;
 	bool sw_pll_48m_to_26m;
 	bool sw_efuse_supported;
@@ -354,6 +355,7 @@ struct mtk_phy_instance {
 struct mtk_tphy {
 	struct device *dev;
 	void __iomem *sif_base;	/* only shared sif */
+	void __iomem *fm_base;
 	const struct mtk_phy_pdata *pdata;
 	struct mtk_phy_instance **phys;
 	int nphys;
@@ -958,6 +960,13 @@ static void u2_phy_instance_set_mode(struct mtk_tphy *tphy,
 	bool vbus_low = submode & MTK_TPHY_SUBMODE_VBUS_LOW;
 	u32 tmp;
 
+	/*
+	 * Where the session signals are forced (MT6765's musb), a host or device
+	 * has one and no role has none: the controller keeps the role a session
+	 * began with until it sees one end, and with VBUS valid reported all along
+	 * it started a device session off the port's own VBUS as a drive was
+	 * plugged in. Unforced, these bits are not looked at.
+	 */
 	tmp = readl(u2_banks->com + U3P_U2PHYDTM1);
 	switch (mode) {
 	case PHY_MODE_USB_DEVICE:
@@ -1109,7 +1118,8 @@ static void phy_v1_banks_init(struct mtk_tphy *tphy,
 	switch (instance->type) {
 	case PHY_TYPE_USB2:
 		u2_banks->misc = NULL;
-		u2_banks->fmreg = tphy->sif_base + SSUSB_SIFSLV_V1_U2FREQ;
+		u2_banks->fmreg = tphy->fm_base ? tphy->fm_base :
+			tphy->sif_base + SSUSB_SIFSLV_V1_U2FREQ;
 		u2_banks->com = instance->port_base + SSUSB_SIFSLV_V1_U2PHY_COM;
 		break;
 	case PHY_TYPE_USB3:
@@ -1557,6 +1567,13 @@ static const struct mtk_phy_pdata tphy_v1_pdata = {
 	.version = MTK_PHY_V1,
 };
 
+static const struct mtk_phy_pdata mt6765_pdata = {
+	.mt6765_meter = true,
+	.slew_ref_clock_mhz = 26,
+	.slew_rate_coefficient = 28,
+	.version = MTK_PHY_V1,
+};
+
 static const struct mtk_phy_pdata tphy_v2_pdata = {
 	.avoid_rx_sen_degradation = false,
 	.sw_efuse_supported = true,
@@ -1584,6 +1601,7 @@ static const struct mtk_phy_pdata mt8195_pdata = {
 };
 
 static const struct of_device_id mtk_tphy_id_table[] = {
+	{ .compatible = "mediatek,mt6765-tphy", .data = &mt6765_pdata },
 	{ .compatible = "mediatek,mt2701-u3phy", .data = &tphy_v1_pdata },
 	{ .compatible = "mediatek,mt2712-u3phy", .data = &tphy_v2_pdata },
 	{ .compatible = "mediatek,mt8173-u3phy", .data = &mt8173_pdata },
@@ -1629,6 +1647,22 @@ static int mtk_tphy_probe(struct platform_device *pdev)
 		if (IS_ERR(tphy->sif_base)) {
 			dev_err(dev, "failed to remap sif regs\n");
 			return PTR_ERR(tphy->sif_base);
+		}
+	}
+
+	if (tphy->pdata->mt6765_meter) {
+		if (!sif_res)
+			return dev_err_probe(dev, -EINVAL, "missing PHY resource\n");
+		if (sif_res->start == 0x11cc0e00 && resource_size(sif_res) >= 0x114) {
+			tphy->fm_base = tphy->sif_base + 0x100;
+		} else if (sif_res->start == 0x11cc0000 && resource_size(sif_res) == 0x800) {
+			struct resource meter = DEFINE_RES_MEM(0x11cc0f00, 0x100);
+
+			tphy->fm_base = devm_ioremap_resource(dev, &meter);
+			if (IS_ERR(tphy->fm_base))
+				return PTR_ERR(tphy->fm_base);
+		} else {
+			return dev_err_probe(dev, -EINVAL, "invalid MT6765 PHY resource\n");
 		}
 	}
 

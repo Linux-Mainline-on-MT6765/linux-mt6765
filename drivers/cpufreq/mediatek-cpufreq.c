@@ -23,6 +23,10 @@ struct mtk_cpufreq_platform_data {
 	int sram_min_volt;
 	int sram_max_volt;
 	bool ccifreq_supported;
+	bool shared_rail_lock;
+	/* While a cluster runs at couple_from_khz or more, the others at least couple_floor_khz */
+	unsigned int couple_from_khz;
+	unsigned int couple_floor_khz;
 };
 
 /*
@@ -57,11 +61,34 @@ struct mtk_cpu_dvfs_info {
 	const struct mtk_cpufreq_platform_data *soc_data;
 	int vtrack_max;
 	bool ccifreq_bound;
+	struct freq_qos_request couple_req;
+	bool couple_high;
 };
 
 static struct platform_device *cpufreq_pdev;
 
 static LIST_HEAD(dvfs_info_list);
+
+/* Serialize transitions for platforms where policies share regulators */
+static DEFINE_MUTEX(mtk_cpufreq_shared_reg_lock);
+/* The coupling requests and each cluster's couple_high */
+static DEFINE_MUTEX(mtk_cpufreq_couple_lock);
+
+static void mtk_cpufreq_reg_lock(struct mtk_cpu_dvfs_info *info)
+{
+	if (info->soc_data->shared_rail_lock)
+		mutex_lock(&mtk_cpufreq_shared_reg_lock);
+	else
+		mutex_lock(&info->reg_lock);
+}
+
+static void mtk_cpufreq_reg_unlock(struct mtk_cpu_dvfs_info *info)
+{
+	if (info->soc_data->shared_rail_lock)
+		mutex_unlock(&mtk_cpufreq_shared_reg_lock);
+	else
+		mutex_unlock(&info->reg_lock);
+}
 
 static struct mtk_cpu_dvfs_info *mtk_cpu_dvfs_info_lookup(int cpu)
 {
@@ -197,6 +224,38 @@ static bool is_ccifreq_ready(struct mtk_cpu_dvfs_info *info)
 	return true;
 }
 
+/*
+ * On MT6765 a big cluster run, a memory copy at 2.2 GHz, went ~2 % slower with
+ * the little cluster idling at 643 MHz than at 1050 MHz and up, the other
+ * cluster's clock is in the path of the busy one's memory traffic. Hold the
+ * others' floor while one runs near its top; the shared Vproc is at the top
+ * voltage then anyway. The request only reaches the other policies through
+ * their QoS notifier, which updates them from a work item.
+ */
+static void mtk_cpufreq_couple(struct mtk_cpu_dvfs_info *info, unsigned long freq_hz)
+{
+	const struct mtk_cpufreq_platform_data *soc = info->soc_data;
+	struct mtk_cpu_dvfs_info *other, *any;
+	bool want;
+
+	if (!soc->couple_floor_khz)
+		return;
+
+	mutex_lock(&mtk_cpufreq_couple_lock);
+	info->couple_high = freq_hz >= soc->couple_from_khz * 1000UL;
+	list_for_each_entry(other, &dvfs_info_list, list_head) {
+		if (!freq_qos_request_active(&other->couple_req))
+			continue;
+		want = false;
+		list_for_each_entry(any, &dvfs_info_list, list_head)
+			if (any != other && any->couple_high)
+				want = true;
+		freq_qos_update_request(&other->couple_req, want ? soc->couple_floor_khz :
+					FREQ_QOS_MIN_DEFAULT_VALUE);
+	}
+	mutex_unlock(&mtk_cpufreq_couple_lock);
+}
+
 static int mtk_cpufreq_set_target(struct cpufreq_policy *policy,
 				  unsigned int index)
 {
@@ -213,7 +272,7 @@ static int mtk_cpufreq_set_target(struct cpufreq_policy *policy,
 
 	pre_freq_hz = clk_get_rate(cpu_clk);
 
-	mutex_lock(&info->reg_lock);
+	mtk_cpufreq_reg_lock(info);
 
 	if (unlikely(info->pre_vproc <= 0))
 		pre_vproc = regulator_get_voltage(info->proc_reg);
@@ -229,6 +288,8 @@ static int mtk_cpufreq_set_target(struct cpufreq_policy *policy,
 	freq_hz = freq_table[index].frequency * 1000;
 
 	opp = dev_pm_opp_find_freq_ceil(cpu_dev, &freq_hz);
+	if (IS_ERR(opp) && PTR_ERR(opp) == -ERANGE)
+		opp = dev_pm_opp_find_freq_floor(cpu_dev, &freq_hz);
 	if (IS_ERR(opp)) {
 		dev_err(cpu_dev, "cpu%d: failed to find OPP for %ld\n",
 			policy->cpu, freq_hz);
@@ -308,7 +369,10 @@ static int mtk_cpufreq_set_target(struct cpufreq_policy *policy,
 	info->current_freq = freq_hz;
 
 out:
-	mutex_unlock(&info->reg_lock);
+	mtk_cpufreq_reg_unlock(info);
+
+	if (!ret)
+		mtk_cpufreq_couple(info, freq_hz);
 
 	return ret;
 }
@@ -327,7 +391,7 @@ static int mtk_cpufreq_opp_notifier(struct notifier_block *nb,
 	if (event == OPP_EVENT_ADJUST_VOLTAGE) {
 		freq = dev_pm_opp_get_freq(opp);
 
-		mutex_lock(&info->reg_lock);
+		mtk_cpufreq_reg_lock(info);
 		if (info->current_freq == freq) {
 			volt = dev_pm_opp_get_voltage(opp);
 			ret = mtk_cpufreq_set_voltage(info, volt);
@@ -335,7 +399,7 @@ static int mtk_cpufreq_opp_notifier(struct notifier_block *nb,
 				dev_err(info->cpu_dev,
 					"failed to scale voltage: %d\n", ret);
 		}
-		mutex_unlock(&info->reg_lock);
+		mtk_cpufreq_reg_unlock(info);
 	} else if (event == OPP_EVENT_DISABLE) {
 		freq = dev_pm_opp_get_freq(opp);
 
@@ -605,12 +669,30 @@ static int mtk_cpufreq_init(struct cpufreq_policy *policy)
 	policy->clk = info->cpu_clk;
 	policy->suspend_freq = dev_pm_opp_get_suspend_opp_freq(info->cpu_dev) / 1000;
 
+	if (info->soc_data->couple_floor_khz) {
+		mutex_lock(&mtk_cpufreq_couple_lock);
+		info->couple_high = false;
+		ret = freq_qos_add_request(&policy->constraints, &info->couple_req,
+					   FREQ_QOS_MIN, FREQ_QOS_MIN_DEFAULT_VALUE);
+		mutex_unlock(&mtk_cpufreq_couple_lock);
+		if (ret < 0) {
+			dev_pm_opp_free_cpufreq_table(info->cpu_dev, &policy->freq_table);
+			return ret;
+		}
+	}
+
 	return 0;
 }
 
 static void mtk_cpufreq_exit(struct cpufreq_policy *policy)
 {
 	struct mtk_cpu_dvfs_info *info = policy->driver_data;
+
+	mutex_lock(&mtk_cpufreq_couple_lock);
+	info->couple_high = false;
+	if (freq_qos_request_active(&info->couple_req))
+		freq_qos_remove_request(&info->couple_req);
+	mutex_unlock(&mtk_cpufreq_couple_lock);
 
 	dev_pm_opp_free_cpufreq_table(info->cpu_dev, &policy->freq_table);
 }
@@ -693,6 +775,18 @@ static const struct mtk_cpufreq_platform_data mt2701_platform_data = {
 	.ccifreq_supported = false,
 };
 
+static const struct mtk_cpufreq_platform_data mt6765_platform_data = {
+	.min_volt_shift = 100000,
+	.max_volt_shift = 350000,
+	.proc_max_volt = 1125000,
+	.sram_min_volt = 850000,
+	.sram_max_volt = 1125000,
+	.ccifreq_supported = true,
+	.shared_rail_lock = true,
+	.couple_from_khz = 2009000,
+	.couple_floor_khz = 1050000,
+};
+
 static const struct mtk_cpufreq_platform_data mt7622_platform_data = {
 	.min_volt_shift = 100000,
 	.max_volt_shift = 200000,
@@ -718,7 +812,7 @@ static const struct mtk_cpufreq_platform_data mt7988_platform_data = {
 	.ccifreq_supported = true,
 };
 
-static const struct mtk_cpufreq_platform_data mt6765_platform_data = {
+static const struct mtk_cpufreq_platform_data x306x_platform_data = {
 	.min_volt_shift = 100000,
 	.max_volt_shift = 200000,
 	.proc_max_volt = 1150000,
@@ -756,10 +850,12 @@ static const struct mtk_cpufreq_platform_data mt8516_platform_data = {
 
 /* List of machines supported by this driver */
 static const struct of_device_id mtk_cpufreq_machines[] __initconst __maybe_unused = {
+	{ .compatible = "lenovo,tab-m10-fhd-plus", .data = &mt6765_platform_data },
+	{ .compatible = "lenovo,tbx306x", .data = &x306x_platform_data },
 	{ .compatible = "mediatek,mt2701", .data = &mt2701_platform_data },
 	{ .compatible = "mediatek,mt2712", .data = &mt2701_platform_data },
-	{ .compatible = "mediatek,mt6765", .data = &mt6765_platform_data },
-	{ .compatible = "mediatek,mt8768", .data = &mt6765_platform_data },
+	{ .compatible = "mediatek,mt6765", .data = &x306x_platform_data },
+	{ .compatible = "mediatek,mt8768", .data = &x306x_platform_data },
 	{ .compatible = "mediatek,mt7622", .data = &mt7622_platform_data },
 	{ .compatible = "mediatek,mt7623", .data = &mt7623_platform_data },
 	{ .compatible = "mediatek,mt7988a", .data = &mt7988_platform_data },

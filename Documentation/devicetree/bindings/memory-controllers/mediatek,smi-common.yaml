@@ -150,6 +150,7 @@ allOf:
           enum:
             - mediatek,mt6765-smi-common
             - mediatek,mt6779-smi-common
+            - mediatek,mt6765-smi-common
             - mediatek,mt8183-smi-common
             - mediatek,mt8186-smi-common
             - mediatek,mt8192-smi-common

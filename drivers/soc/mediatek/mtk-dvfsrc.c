@@ -57,6 +57,19 @@
 #define MTK_SIP_DVFSRC_INIT		0x0
 #define MTK_SIP_DVFSRC_START		0x1
 
+/* MTK_SIP_SPM_VCOREFS_ARGS commands */
+#define SPM_VCOREFS_INIT		0x0
+#define SPM_VCOREFS_START		0x1
+#define SPM_FLAG_RUN_COMMON_SCENARIO	BIT(10)
+
+/* MTK_SIP_SPM_FIRMWARE_STATUS values */
+#define SPM_FIRMWARE_RUNNING		2
+
+struct dvfsrc_reg_val {
+	u16 offset;
+	u32 value;
+};
+
 enum mtk_dvfsrc_bw_type {
 	DVFSRC_BW_AVG,
 	DVFSRC_BW_PEAK,
@@ -89,9 +102,13 @@ struct mtk_dvfsrc {
 
 struct dvfsrc_soc_data {
 	const int *regs;
+	/* How long a level change may take; DVFSRC_POLL_TIMEOUT_US when 0 */
+	u32 poll_timeout_us;
 	const u8 *bw_units;
 	const bool has_emi_ddr;
 	const struct dvfsrc_opp_desc *opps_desc;
+	u32 num_opps_desc;
+	int (*legacy_start)(struct mtk_dvfsrc *dvfsrc);
 	u32 (*calc_dram_bw)(struct mtk_dvfsrc *dvfsrc, enum mtk_dvfsrc_bw_type type, u64 bw);
 	u32 (*get_target_level)(struct mtk_dvfsrc *dvfsrc);
 	u32 (*get_current_level)(struct mtk_dvfsrc *dvfsrc);
@@ -185,9 +202,18 @@ static const int dvfsrc_mt8196_regs[] = {
 	[DVFSRC_GEAR_INFO_H] = 0x6b0,
 };
 
+static u32 dvfsrc_poll_us(struct mtk_dvfsrc *dvfsrc)
+{
+	return dvfsrc->dvd->poll_timeout_us ?: DVFSRC_POLL_TIMEOUT_US;
+}
+
 static const struct dvfsrc_opp *dvfsrc_get_current_opp(struct mtk_dvfsrc *dvfsrc)
 {
 	u32 level = dvfsrc->dvd->get_current_level(dvfsrc);
+
+	/* A level outside the table (none is set before START) counts as the lowest */
+	if (level >= dvfsrc->curr_opps->num_opp)
+		level = 0;
 
 	return &dvfsrc->curr_opps->opps[level];
 }
@@ -220,7 +246,7 @@ static int dvfsrc_wait_for_vcore_level_v1(struct mtk_dvfsrc *dvfsrc, u32 level)
 
 	return readx_poll_timeout_atomic(dvfsrc_get_current_opp, dvfsrc, curr,
 					 curr->vcore_opp >= level, STARTUP_TIME_US,
-					 DVFSRC_POLL_TIMEOUT_US);
+					 dvfsrc_poll_us(dvfsrc));
 }
 
 static int dvfsrc_wait_for_opp_level_v1(struct mtk_dvfsrc *dvfsrc, u32 level)
@@ -232,7 +258,7 @@ static int dvfsrc_wait_for_opp_level_v1(struct mtk_dvfsrc *dvfsrc, u32 level)
 	ret = readx_poll_timeout_atomic(dvfsrc_get_current_opp, dvfsrc, curr,
 					curr->dram_opp >= target->dram_opp &&
 					curr->vcore_opp >= target->vcore_opp,
-					STARTUP_TIME_US, DVFSRC_POLL_TIMEOUT_US);
+					STARTUP_TIME_US, dvfsrc_poll_us(dvfsrc));
 	if (ret < 0) {
 		dev_warn(dvfsrc->dev,
 			 "timeout! target OPP: %u, dram: %d, vcore: %d\n", level,
@@ -252,7 +278,7 @@ static int dvfsrc_wait_for_opp_level_v2(struct mtk_dvfsrc *dvfsrc, u32 level)
 	ret = readx_poll_timeout_atomic(dvfsrc_get_current_opp, dvfsrc, curr,
 					curr->dram_opp >= target->dram_opp &&
 					curr->vcore_opp >= target->vcore_opp,
-					STARTUP_TIME_US, DVFSRC_POLL_TIMEOUT_US);
+					STARTUP_TIME_US, dvfsrc_poll_us(dvfsrc));
 	if (ret < 0) {
 		dev_warn(dvfsrc->dev,
 			 "timeout! target OPP: %u, dram: %d\n", level, curr->dram_opp);
@@ -268,7 +294,7 @@ static int dvfsrc_wait_for_vcore_level_v4(struct mtk_dvfsrc *dvfsrc, u32 level)
 
 	return readx_poll_timeout_atomic(dvfsrc_get_current_target_vcore_gear,
 					 dvfsrc, val, val >= level,
-					 STARTUP_TIME_US, DVFSRC_POLL_TIMEOUT_US);
+					 STARTUP_TIME_US, dvfsrc_poll_us(dvfsrc));
 }
 
 static int dvfsrc_wait_for_opp_level_v4(struct mtk_dvfsrc *dvfsrc, u32 level)
@@ -277,7 +303,7 @@ static int dvfsrc_wait_for_opp_level_v4(struct mtk_dvfsrc *dvfsrc, u32 level)
 
 	return readx_poll_timeout_atomic(dvfsrc_get_current_target_dram_gear,
 					 dvfsrc, val, val >= level,
-					 STARTUP_TIME_US, DVFSRC_POLL_TIMEOUT_US);
+					 STARTUP_TIME_US, dvfsrc_poll_us(dvfsrc));
 }
 
 static u32 dvfsrc_get_target_level_v1(struct mtk_dvfsrc *dvfsrc)
@@ -559,6 +585,8 @@ static void dvfsrc_set_dram_level_v4(struct mtk_dvfsrc *dvfsrc, u32 level)
 int mtk_dvfsrc_send_request(const struct device *dev, u32 cmd, u64 data)
 {
 	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+	s64 waited_us;
+	ktime_t start;
 	bool state;
 	int ret;
 
@@ -580,6 +608,9 @@ int mtk_dvfsrc_send_request(const struct device *dev, u32 cmd, u64 data)
 		if (!dvfsrc->dvd->set_opp_level)
 			return 0;
 
+		if (data >= dvfsrc->curr_opps->num_opp)
+			return -EINVAL;
+
 		dvfsrc->dvd->set_opp_level(dvfsrc, data);
 		break;
 	case MTK_DVFSRC_CMD_VCORE_LEVEL:
@@ -600,7 +631,7 @@ int mtk_dvfsrc_send_request(const struct device *dev, u32 cmd, u64 data)
 	udelay(STARTUP_TIME_US);
 
 	ret = readx_poll_timeout_atomic(dvfsrc_is_idle, dvfsrc, state, state,
-					STARTUP_TIME_US, DVFSRC_POLL_TIMEOUT_US);
+					STARTUP_TIME_US, dvfsrc_poll_us(dvfsrc));
 	if (ret < 0) {
 		dev_warn(dvfsrc->dev,
 			 "%d: idle timeout, data: %llu, last: %d -> %d\n", cmd, data,
@@ -609,10 +640,15 @@ int mtk_dvfsrc_send_request(const struct device *dev, u32 cmd, u64 data)
 		return ret;
 	}
 
+	start = ktime_get();
 	if (cmd == MTK_DVFSRC_CMD_OPP)
 		ret = dvfsrc->dvd->wait_for_opp_level(dvfsrc, data);
 	else
 		ret = dvfsrc->dvd->wait_for_vcore_level(dvfsrc, data);
+	waited_us = ktime_us_delta(ktime_get(), start);
+	if (!ret && waited_us > DVFSRC_POLL_TIMEOUT_US)
+		dev_info_ratelimited(dvfsrc->dev, "%d: level %llu took %lld us\n",
+				     cmd, data, waited_us);
 
 	if (ret < 0) {
 		dev_warn(dvfsrc->dev,
@@ -650,6 +686,7 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
 {
 	struct arm_smccc_res ares;
 	struct mtk_dvfsrc *dvfsrc;
+	bool legacy = false;
 	int ret;
 
 	dvfsrc = devm_kzalloc_obj(&pdev->dev, *dvfsrc);
@@ -670,10 +707,20 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
 
 	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_INIT,
 		      0, 0, 0, 0, 0, 0, &ares);
-	if (ares.a0)
-		return dev_err_probe(&pdev->dev, -EINVAL, "DVFSRC init failed: %lu\n", ares.a0);
-
-	dvfsrc->dram_type = ares.a1;
+	if (ares.a0) {
+		if (!dvfsrc->dvd->legacy_start)
+			return dev_err_probe(&pdev->dev, -EINVAL,
+					     "DVFSRC init failed: %lu\n",
+					     ares.a0);
+		/*
+		 * Older firmware has no DVFSRC SMC. The SPM firmware entry is
+		 * chosen from the board, so a single OPP table serves it.
+		 */
+		legacy = true;
+		dvfsrc->dram_type = 0;
+	} else {
+		dvfsrc->dram_type = ares.a1;
+	}
 	dev_dbg(&pdev->dev, "DRAM Type: %d\n", dvfsrc->dram_type);
 
 	/* Newer versions of the DVFSRC MCU have pre-programmed gear tables */
@@ -682,19 +729,39 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
 		if (ret)
 			return ret;
 	} else {
-		dvfsrc->curr_opps = &dvfsrc->dvd->opps_desc[dvfsrc->dram_type];
+		/* A single table serves every DRAM type the firmware reports */
+		u32 desc = dvfsrc->dvd->num_opps_desc == 1 ? 0 : dvfsrc->dram_type;
+
+		if (desc >= dvfsrc->dvd->num_opps_desc)
+			return dev_err_probe(&pdev->dev, -EINVAL,
+					     "No OPP table for DRAM type %d\n",
+					     dvfsrc->dram_type);
+		dvfsrc->curr_opps = &dvfsrc->dvd->opps_desc[desc];
 	}
 	platform_set_drvdata(pdev, dvfsrc);
 
+	/* Everything is set up - make it run! */
+	if (legacy) {
+		ret = dvfsrc->dvd->legacy_start(dvfsrc);
+		if (ret)
+			return dev_err_probe(&pdev->dev, ret,
+					     "Cannot start DVFSRC\n");
+	} else {
+		arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL,
+			      MTK_SIP_DVFSRC_START, 0, 0, 0, 0, 0, 0, &ares);
+		if (ares.a0 & BIT(0))
+			return dev_err_probe(&pdev->dev, -EINVAL,
+					     "Cannot start DVFSRC: %lu\n",
+					     ares.a0);
+	}
+
+	/*
+	 * Children may vote and wait for the level they asked for while they
+	 * probe, which only a running DVFSRC can answer.
+	 */
 	ret = devm_of_platform_populate(&pdev->dev);
 	if (ret)
 		return dev_err_probe(&pdev->dev, ret, "Failed to populate child devices\n");
-
-	/* Everything is set up - make it run! */
-	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_START,
-		      0, 0, 0, 0, 0, 0, &ares);
-	if (ares.a0 & BIT(0))
-		return dev_err_probe(&pdev->dev, -EINVAL, "Cannot start DVFSRC: %lu\n", ares.a0);
 
 	return 0;
 }
@@ -735,6 +802,7 @@ static const struct dvfsrc_opp_desc dvfsrc_opp_mt6893_desc[] = {
 
 static const struct dvfsrc_soc_data mt6893_data = {
 	.opps_desc = dvfsrc_opp_mt6893_desc,
+	.num_opps_desc = ARRAY_SIZE(dvfsrc_opp_mt6893_desc),
 	.regs = dvfsrc_mt8195_regs,
 	.get_target_level = dvfsrc_get_target_level_v2,
 	.get_current_level = dvfsrc_get_current_level_v2,
@@ -748,6 +816,132 @@ static const struct dvfsrc_soc_data mt6893_data = {
 	.wait_for_opp_level = dvfsrc_wait_for_opp_level_v2,
 	.wait_for_vcore_level = dvfsrc_wait_for_vcore_level_v1,
 	.bw_max_constraints = dvfsrc_bw_max_constr_v2,
+	.bw_min_constraints = dvfsrc_bw_min_constr_none,
+};
+
+/*
+ * DVFSRC configuration for the LP4X 2-channel 3200 MT/s SPM firmware, as the
+ * stock kernel writes it after starting the firmware. The register offsets
+ * are the MT6765 ones, which match the mt8183 layout used above.
+ */
+static const struct dvfsrc_reg_val dvfsrc_mt6765_lp4x_3200_init[] = {
+	{ 0x00c, 0x00240009 },	/* EMI_REQUEST */
+	{ 0x014, 0x09000000 },	/* EMI_REQUEST3 */
+	{ 0x018, 0x003e362c },	/* EMI_HRT */
+	{ 0x024, 0x00000033 },	/* EMI_QOS0 */
+	{ 0x028, 0x0000004c },	/* EMI_QOS1 */
+	{ 0x030, 0x0000003f },	/* EMI_MD2SPM0 */
+	{ 0x034, 0x00000000 },	/* EMI_MD2SPM1 */
+	{ 0x038, 0x000080c0 },	/* EMI_MD2SPM2 */
+	{ 0x03c, 0x00000007 },	/* EMI_MD2SPM0_T */
+	{ 0x040, 0x00000038 },	/* EMI_MD2SPM1_T */
+	{ 0x044, 0x000080c0 },	/* EMI_MD2SPM2_T */
+	{ 0x050, 0x00000036 },	/* VCORE_HRT */
+	{ 0x084, 0x20000000 },	/* MD_SW_CONTROL */
+	{ 0x09c, 0x00000003 },	/* INT_EN */
+	{ 0x0d8, 0x00000014 },	/* TIMEOUT_NEXTREQ */
+	{ 0x0e0, 0x00010000 },	/* LEVEL_LABEL_0_1 */
+	{ 0x0e4, 0x00020101 },	/* LEVEL_LABEL_2_3 */
+	{ 0x0e8, 0x01020012 },	/* LEVEL_LABEL_4_5 */
+	{ 0x0ec, 0x02120112 },	/* LEVEL_LABEL_6_7 */
+	{ 0x0f0, 0x00230013 },	/* LEVEL_LABEL_8_9 */
+	{ 0x0f4, 0x01230113 },	/* LEVEL_LABEL_10_11 */
+	{ 0x0f8, 0x02230213 },	/* LEVEL_LABEL_12_13 */
+	{ 0x0fc, 0x03230323 },	/* LEVEL_LABEL_14_15 */
+	{ 0x180, 0x0000407f },	/* QOS_EN */
+	{ 0x300, 0x40000000 },	/* FORCE */
+	{ 0x604, 0x0000000c },	/* RSRV_1 */
+	{ 0x000, 0x0000407b },	/* BASIC_CONTROL */
+	{ 0x300, 0x00000000 },	/* FORCE */
+	{ 0x000, 0x0000017b },	/* BASIC_CONTROL */
+};
+
+/*
+ * Firmware without the DVFSRC SMC starts the SPM PCM firmware through the
+ * older VCOREFS call and leaves the DVFSRC configuration to the kernel, as
+ * the stock MT6765 kernel does. The DRAM type comes from the board rather
+ * than from the call, so a single OPP table is used.
+ */
+static int dvfsrc_legacy_start_mt6765(struct mtk_dvfsrc *dvfsrc)
+{
+	struct arm_smccc_res res;
+	long status;
+	u32 i;
+
+	if (!of_machine_is_compatible("lenovo,tab-m10-fhd-plus"))
+		return -ENODEV;
+
+	arm_smccc_smc(MTK_SIP_SPM_VCOREFS_ARGS, SPM_VCOREFS_INIT,
+		      0, 0, 0, 0, 0, 0, &res);
+	arm_smccc_smc(MTK_SIP_SPM_VCOREFS_ARGS, SPM_VCOREFS_START,
+		      SPM_FLAG_RUN_COMMON_SCENARIO, 0, 0, 0, 0, 0, &res);
+
+	arm_smccc_smc(MTK_SIP_SPM_FIRMWARE_STATUS, 0, 0, 0, 0, 0, 0, 0, &res);
+	status = res.a0;
+	dev_info(dvfsrc->dev, "legacy VCOREFS start, firmware status %ld\n",
+		 status);
+	if (status != SPM_FIRMWARE_RUNNING)
+		return dev_err_probe(dvfsrc->dev, -EIO, "SPM firmware did not start\n");
+
+	for (i = 0; i < ARRAY_SIZE(dvfsrc_mt6765_lp4x_3200_init); i++)
+		writel(dvfsrc_mt6765_lp4x_3200_init[i].value,
+		       dvfsrc->regs + dvfsrc_mt6765_lp4x_3200_init[i].offset);
+
+	return 0;
+}
+
+/*
+ * MT6765 DVFSRC levels, lowest first, as { vcore, dram }. The SW_REQ DRAM
+ * field steps the LPDDR4X through 1534, 2392 and 3200 MT/s; the firmware
+ * raises VCORE with it.
+ */
+static const struct dvfsrc_opp dvfsrc_opp_mt6765_lp4[] = {
+	{ 0, 0 }, { 1, 0 }, { 2, 0 }, { 2, 1 }, { 3, 1 }, { 3, 2 },
+};
+
+/* The one-hot LEVEL bit of each entry above; the bits between never show */
+static const u8 dvfsrc_level_bits_mt6765[] = { 0, 1, 3, 4, 8, 9 };
+
+static const struct dvfsrc_opp_desc dvfsrc_opp_mt6765_desc[] = {
+	[0] = {
+		.opps = dvfsrc_opp_mt6765_lp4,
+		.num_opp = ARRAY_SIZE(dvfsrc_opp_mt6765_lp4),
+	},
+};
+
+static u32 dvfsrc_get_current_level_mt6765(struct mtk_dvfsrc *dvfsrc)
+{
+	u32 bit = dvfsrc_get_current_level_v1(dvfsrc);
+	u32 i;
+
+	for (i = 0; i < ARRAY_SIZE(dvfsrc_level_bits_mt6765); i++)
+		if (dvfsrc_level_bits_mt6765[i] == bit)
+			return i;
+
+	return ARRAY_SIZE(dvfsrc_level_bits_mt6765);
+}
+
+static const struct dvfsrc_soc_data mt6765_data = {
+	/*
+	 * The SPM firmware moves the DRAM here, and from the lowest level it
+	 * can take over 1 ms: the LEVEL register reads no bit until it is
+	 * done, so a request would fail even though the level did arrive.
+	 */
+	.poll_timeout_us = 10000,
+	.opps_desc = dvfsrc_opp_mt6765_desc,
+	.num_opps_desc = ARRAY_SIZE(dvfsrc_opp_mt6765_desc),
+	.legacy_start = dvfsrc_legacy_start_mt6765,
+	.regs = dvfsrc_mt8183_regs,
+	.calc_dram_bw = dvfsrc_calc_dram_bw_v1,
+	.get_target_level = dvfsrc_get_target_level_v1,
+	.get_current_level = dvfsrc_get_current_level_mt6765,
+	.get_vcore_level = dvfsrc_get_vcore_level_v1,
+	.set_dram_bw = dvfsrc_set_dram_bw_v1,
+	.set_opp_level = dvfsrc_set_opp_level_v1,
+	.set_vcore_level = dvfsrc_set_vcore_level_v1,
+	.wait_for_opp_level = dvfsrc_wait_for_opp_level_v1,
+	.wait_for_vcore_level = dvfsrc_wait_for_vcore_level_v1,
+	.bw_max_constraints = dvfsrc_bw_max_constr_v1,
 	.bw_min_constraints = dvfsrc_bw_min_constr_none,
 };
 
@@ -776,6 +970,7 @@ static const struct dvfsrc_opp_desc dvfsrc_opp_mt8183_desc[] = {
 
 static const struct dvfsrc_soc_data mt8183_data = {
 	.opps_desc = dvfsrc_opp_mt8183_desc,
+	.num_opps_desc = ARRAY_SIZE(dvfsrc_opp_mt8183_desc),
 	.regs = dvfsrc_mt8183_regs,
 	.calc_dram_bw = dvfsrc_calc_dram_bw_v1,
 	.get_target_level = dvfsrc_get_target_level_v1,
@@ -808,6 +1003,7 @@ static const struct dvfsrc_opp_desc dvfsrc_opp_mt8195_desc[] = {
 
 static const struct dvfsrc_soc_data mt8195_data = {
 	.opps_desc = dvfsrc_opp_mt8195_desc,
+	.num_opps_desc = ARRAY_SIZE(dvfsrc_opp_mt8195_desc),
 	.regs = dvfsrc_mt8195_regs,
 	.calc_dram_bw = dvfsrc_calc_dram_bw_v1,
 	.get_target_level = dvfsrc_get_target_level_v2,
@@ -855,6 +1051,7 @@ static const struct dvfsrc_soc_data mt8196_data = {
 };
 
 static const struct of_device_id mtk_dvfsrc_of_match[] = {
+	{ .compatible = "mediatek,mt6765-dvfsrc", .data = &mt6765_data },
 	{ .compatible = "mediatek,mt6893-dvfsrc", .data = &mt6893_data },
 	{ .compatible = "mediatek,mt8183-dvfsrc", .data = &mt8183_data },
 	{ .compatible = "mediatek,mt8195-dvfsrc", .data = &mt8195_data },

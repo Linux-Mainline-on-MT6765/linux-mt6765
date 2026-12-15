@@ -328,6 +328,19 @@ config NVMEM_MTK_EFUSE
 	  This driver can also be built as a module. If so, the module
 	  will be called efuse-mtk.
 
+config NVMEM_MTK_DEVINFO
+	tristate "MediaTek MT6765 bootloader devinfo NVMEM"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on OF
+	help
+	  Expose the copy of the MT6765 eFuse words that the bootloader
+	  passes in the /chosen "atag,devinfo" property.  The eFuse
+	  controller itself reads as zero once the secure boot chain has
+	  run; the eFuse node stays untouched.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called mtk-devinfo.
+
 config NVMEM_MT6323_EFUSE
 	tristate "MediaTek MT6323 PMIC EFUSE support"
 	depends on ARCH_MEDIATEK || COMPILE_TEST

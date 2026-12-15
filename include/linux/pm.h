@@ -836,6 +836,9 @@ extern void dev_pm_put_subsys_data(struct device *dev);
  * @sync: Called after successful driver probe.
  * @dismiss: Called after unsuccessful driver probe and after driver removal.
  * @set_performance_state: Called to request a new performance state.
+ * @runtime_suspend_complete: Called after a device's runtime suspend has
+ *	completed and its status is %RPM_SUSPENDED.  Called with the device's
+ *	power lock held; must not sleep.
  *
  * Power domains provide callbacks that are executed during system suspend,
  * hibernation, system resume and during runtime PM transitions instead of
@@ -849,6 +852,7 @@ struct dev_pm_domain {
 	void (*sync)(struct device *dev);
 	void (*dismiss)(struct device *dev);
 	int (*set_performance_state)(struct device *dev, unsigned int state);
+	void (*runtime_suspend_complete)(struct device *dev);
 };
 
 /*

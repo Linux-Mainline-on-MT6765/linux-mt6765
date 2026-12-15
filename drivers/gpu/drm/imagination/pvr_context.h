@@ -36,6 +36,9 @@ struct pvr_context {
 	/** @pvr_dev: Pointer to owning device. */
 	struct pvr_device *pvr_dev;
 
+	/** @stats: Per-file statistics shared with the file. */
+	struct pvr_file_stats *stats;
+
 	/** @vm_ctx: Pointer to associated VM context. */
 	struct pvr_vm_context *vm_ctx;
 

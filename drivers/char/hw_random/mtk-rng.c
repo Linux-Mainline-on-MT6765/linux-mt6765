@@ -20,6 +20,7 @@
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/soc/mediatek/mtk_sip_svc.h>
+#include <linux/string.h>
 
 /* Runtime PM autosuspend timeout: */
 #define RNG_AUTOSUSPEND_TIMEOUT		100
@@ -35,8 +36,17 @@
 
 /* Driver feature flags */
 #define MTK_RNG_SMC			BIT(0)
+#define MTK_RNG_LEGACY_SMC		BIT(1)
 
 #define MTK_SIP_KERNEL_GET_RND		MTK_SIP_SMC_CMD(0x550)
+
+/*
+ * Older MediaTek TF-A releases (for example MT6765) expose the TRNG through a
+ * legacy SMC call that requires a magic value and returns four 32-bit words of
+ * entropy per invocation.
+ */
+#define MTK_SIP_KERNEL_GET_RND_LEGACY	0xc2000206
+#define MTK_TRNG_MAGIC			0x74726e67
 
 #define to_mtk_rng(p)	container_of(p, struct mtk_rng, rng)
 
@@ -133,6 +143,38 @@ static int mtk_rng_read_smc(struct hwrng *rng, void *buf, size_t max,
 	return retval || !wait ? retval : -EIO;
 }
 
+static int mtk_rng_read_smc_legacy(struct hwrng *rng, void *buf, size_t max,
+				   bool wait)
+{
+	struct arm_smccc_res res;
+	size_t done = 0;
+
+	while (max >= sizeof(u32)) {
+		u32 words[4];
+		size_t n = min_t(size_t, max, sizeof(words));
+
+		arm_smccc_smc(MTK_SIP_KERNEL_GET_RND_LEGACY, MTK_TRNG_MAGIC,
+			      0, 0, 0, 0, 0, 0, &res);
+
+		/* SMCCC_RET_NOT_SUPPORTED leaves the result registers empty. */
+		if (res.a0 == ~0ULL && !res.a1 && !res.a2 && !res.a3)
+			break;
+
+		words[0] = res.a0;
+		words[1] = res.a1;
+		words[2] = res.a2;
+		words[3] = res.a3;
+		memcpy(buf, words, n);
+		memzero_explicit(words, sizeof(words));
+
+		buf += n;
+		done += n;
+		max -= n;
+	}
+
+	return done || !wait ? done : -EIO;
+}
+
 static bool mtk_rng_hw_accessible(struct mtk_rng *priv)
 {
 	u32 val;
@@ -189,8 +231,7 @@ static int mtk_rng_probe(struct platform_device *pdev)
 			return PTR_ERR(priv->base);
 
 		if (IS_ENABLED(CONFIG_HAVE_ARM_SMCCC) &&
-		    of_device_is_compatible(pdev->dev.of_node,
-					    "mediatek,mt7986-rng") &&
+		    of_device_is_compatible(pdev->dev.of_node, "mediatek,mt7986-rng") &&
 		    !mtk_rng_hw_accessible(priv)) {
 			priv->flags |= MTK_RNG_SMC;
 			dev_info(&pdev->dev,
@@ -198,10 +239,20 @@ static int mtk_rng_probe(struct platform_device *pdev)
 		}
 	}
 
+	if (priv->flags & MTK_RNG_LEGACY_SMC) {
+		priv->clk = devm_clk_get_enabled(&pdev->dev, "rng");
+		if (IS_ERR(priv->clk))
+			return dev_err_probe(&pdev->dev, PTR_ERR(priv->clk),
+					     "failed to get and enable rng clock\n");
+	}
+
 	if (priv->flags & MTK_RNG_SMC) {
 		if (!IS_ENABLED(CONFIG_HAVE_ARM_SMCCC))
 			return -ENODEV;
-		priv->rng.read = mtk_rng_read_smc;
+		if (priv->flags & MTK_RNG_LEGACY_SMC)
+			priv->rng.read = mtk_rng_read_smc_legacy;
+		else
+			priv->rng.read = mtk_rng_read_smc;
 	} else {
 #ifndef CONFIG_PM
 		priv->rng.init = mtk_rng_init;
@@ -262,6 +313,8 @@ static const struct dev_pm_ops mtk_rng_pm_ops = {
 #endif	/* CONFIG_PM */
 
 static const struct of_device_id mtk_rng_match[] = {
+	{ .compatible = "mediatek,mt6765-rng",
+	  .data = (void *)(MTK_RNG_SMC | MTK_RNG_LEGACY_SMC) },
 	{ .compatible = "mediatek,mt7623-rng" },
 	{ .compatible = "mediatek,mt7981-rng", .data = (void *)MTK_RNG_SMC },
 	{ .compatible = "mediatek,mt7986-rng" },

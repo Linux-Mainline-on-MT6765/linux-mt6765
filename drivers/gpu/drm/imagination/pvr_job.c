@@ -3,6 +3,7 @@
 
 #include "pvr_context.h"
 #include "pvr_device.h"
+#include "pvr_devfreq.h"
 #include "pvr_drv.h"
 #include "pvr_gem.h"
 #include "pvr_hwrt.h"
@@ -18,6 +19,7 @@
 
 #include <drm/drm_exec.h>
 #include <drm/drm_gem.h>
+#include <linux/atomic.h>
 #include <linux/types.h>
 #include <uapi/drm/pvr_drm.h>
 
@@ -28,15 +30,41 @@ static void pvr_job_release(struct kref *kref)
 	xa_erase(&job->pvr_dev->job_ids, job->id);
 
 	pvr_hwrt_data_put(job->hwrt);
+	pvr_job_account_engine_time(job);
 	pvr_context_put(job->ctx);
 
 	WARN_ON(job->paired_job);
 
 	pvr_queue_job_cleanup(job);
 	pvr_job_release_pm_ref(job);
+	pvr_devfreq_job_idle(job);
 
 	kfree(job->cmd);
 	kfree(job);
+}
+
+/**
+ * pvr_job_account_engine_time() - Account a job's run time to its file
+ * @job: The job that finished or is being released.
+ *
+ * The start time is claimed and cleared atomically, so the execution time is
+ * accounted exactly once whether the job completes normally or is released
+ * while still queued. Contexts keep the per-file statistics alive until the
+ * last job referencing them is released, so this is safe even if userspace
+ * closed its file while the job was in flight.
+ */
+void pvr_job_account_engine_time(struct pvr_job *job)
+{
+	struct pvr_file_stats *stats;
+	ktime_t start_time;
+
+	start_time = xchg(&job->start_time, 0);
+	if (!start_time || !job->ctx)
+		return;
+
+	stats = job->ctx->stats;
+	atomic64_add(ktime_to_ns(ktime_sub(ktime_get(), start_time)),
+		     &stats->engine_ns[job->type]);
 }
 
 /**

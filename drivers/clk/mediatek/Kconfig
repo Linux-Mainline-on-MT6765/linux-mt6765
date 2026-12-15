@@ -165,6 +165,7 @@ config COMMON_CLK_MT6765
        bool "Clock driver for MediaTek MT6765"
        depends on (ARCH_MEDIATEK && ARM64) || COMPILE_TEST
        select COMMON_CLK_MEDIATEK
+       select MFD_SYSCON
        default ARCH_MEDIATEK && ARM64
        help
          This driver supports MediaTek MT6765 basic clocks.
@@ -190,6 +191,7 @@ config COMMON_CLK_MT6765_GCESYS
 config COMMON_CLK_MT6765_MMSYS
        tristate "Clock driver for MediaTek MT6765 mmsys"
        depends on COMMON_CLK_MT6765
+       depends on MTK_MMSYS
        help
          This driver supports MediaTek MT6765 mmsys clocks.
 
