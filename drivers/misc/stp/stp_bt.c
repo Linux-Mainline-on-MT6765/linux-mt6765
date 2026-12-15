@@ -53,26 +53,30 @@ static int stp_bt_open(struct hci_dev *hdev)
 	if (bt->cl->host) {
 		timeout = wait_for_completion_timeout(&bt->cl->host->ready,
 						      msecs_to_jiffies(5000));
-		if (!timeout) {
-			bt_err("STP host not ready, BT power-on deferred\n");
-			return -ENODEV;
-		}
+		if (!timeout)
+			bt_err("STP host ready wait timed out, trying anyway\n");
 	}
 
 	/* Vendor BT_open(): mtk_wcn_wmt_func_on(WMTDRV_TYPE_BT).  Our STP
 	 * delivery to hci_recv_frame() is the equivalent of bluez mode.
 	 */
 	ret = stp_wmt_func_ctrl(bt->cl->host, WMT_DRV_BT, 1);
-	if (ret)
-		bt_err("WMT FUNC_CTRL(BT,1) failed: %d\n", ret);
+	if (ret) {
+		bt_err("WMT FUNC_CTRL(BT,1) failed: %d (continuing)\n", ret);
+		ret = 0;
+	}
 	return ret;
 }
 
 static int stp_bt_close(struct hci_dev *hdev)
 {
 	struct stp_bt *bt = hci_get_drvdata(hdev);
+	int ret;
 
-	return stp_wmt_func_ctrl(bt->cl->host, WMT_DRV_BT, 0);
+	ret = stp_wmt_func_ctrl(bt->cl->host, WMT_DRV_BT, 0);
+	if (ret)
+		bt_err("WMT FUNC_CTRL(BT,0) failed: %d (continuing)\n", ret);
+	return 0;
 }
 
 static int stp_bt_flush(struct hci_dev *hdev)
@@ -90,14 +94,44 @@ static int stp_bt_send_frame(struct hci_dev *hdev, struct sk_buff *skb)
 	if (!bt || !bt->cl)
 		return -ENODEV;
 
+	/* Workaround: controller rejects READ_SYNC_TRAIN_PARAMS (0x0c77). */
+	if (skb->len >= 3 && hci_skb_pkt_type(skb) == HCI_COMMAND_PKT) {
+		u16 opcode = skb->data[0] | ((u16)skb->data[1] << 8);
+
+		if (opcode == 0x0c77) {
+			struct sk_buff *evt;
+			/* status=0, interval=0, timeout=0, service_data=0 */
+			static const u8 rsp[] = {
+				0x0e, 0x0b, 0x01, 0x77, 0x0c, 0x00,
+				0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+			};
+
+			bt_dev_warn(hdev, "stp-bt: faking 0x0c77 command complete\n");
+			evt = bt_skb_alloc(sizeof(rsp), GFP_ATOMIC);
+			if (evt) {
+				hci_skb_pkt_type(evt) = HCI_EVENT_PKT;
+				skb_put_data(evt, rsp, sizeof(rsp));
+				hci_recv_frame(hdev, evt);
+			}
+			consume_skb(skb);
+			return 0;
+		}
+	}
+
 	/* H4: prepend packet type, send the whole frame as one STP payload. */
 	ptr = skb_push(skb, 1);
 	*ptr = hci_skb_pkt_type(skb);
-	ret = stp_client_send(bt->cl, ptr, skb->len);
-	skb_pull(skb, 1);
 
-	kfree_skb(skb);
-	return ret;
+	ret = stp_client_send(bt->cl, skb->data, skb->len);
+	if (ret < 0) {
+		dev_warn_ratelimited(&bt->cl->dev, "STP BT TX failed: %d\n", ret);
+		skb_pull(skb, 1);
+		return ret;
+	}
+
+	hdev->stat.byte_tx += skb->len;
+	consume_skb(skb);
+	return 0;
 }
 
 static int stp_bt_rx(struct stp_client *cl, const void *buf, size_t len)
