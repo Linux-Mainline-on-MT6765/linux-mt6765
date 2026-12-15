@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0
 //
-// Device Tree Source for Xiaomi Redmi 9A // (dandelion)
+// Device Tree Source for Xiaomi Redmi 9A (dandelion)
 //
 // Copyright (c) 2025 Ryo "evilMyQueen" Yamada <evilMyQueen@mainlining.org>
-//
-// nya
 
 /dts-v1/;
 
+#include <dt-bindings/clock/mt6765-clk.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/iio/adc/mediatek,mt6370_adc.h>
 #include <dt-bindings/input/input.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/mediatek,mt6765-pinfunc.h>
 
@@ -26,16 +26,21 @@
 		mmc0 = &mmc0;
 		mmc1 = &mmc1;
 		serial0 = &uart0;
+		serial1 = &btif;
+		btif = &btif;
 	};
 
 	chosen {
-		bootargs = "earlycon=mtk8250,0x11002000 console=ttyS0,921600n1 console=tty0 console=ttyGS0 clk_ignore_unused regulator_ignore_unused pd_ignore_unused PMOS_NOSPLASH";
+		bootargs = "earlycon=mtk8250,0x11002000 video=DSI-1 console=ttyS0,921600n1 console=tty0 console=ttyGS0 clk_ignore_unused regulator_ignore_unused pd_ignore_unused PMOS_NOSPLASH pstore.update_ms=1000 fbcon=map:0 fb.lockless_register_fb=1";
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
 		stdout-path = "serial0:921600n8";
-		linux,initrd-start = <0x51100000>;
-		linux,initrd-end = <0x517ffd98>;
+
+		/*
+		 * Legacy framebuffer left by the bootloader.  Kept disabled:
+		 * the real DSI panel is used for output now.
+		 */
 		framebuffer0: framebuffer@7ec50000 {
 			compatible = "simple-framebuffer";
 			memory-region = <&framebuffer_reserved>;
@@ -44,7 +49,7 @@
 			height = <1600>;
 			stride = <((720 + 16) * 4)>;
 			format = "a8r8g8b8";
-			status = "okay";
+			status = "disabled";
 		};
 	};
 
@@ -58,9 +63,28 @@
 		#size-cells = <2>;
 		ranges;
 
-		pstore: memory@47c90000 {
+		pstore: memory@b0000000 {
+			compatible = "ramoops";
+			reg = <0x00 0xb0000000 0x00 0x400000>;
+			record-size = <0x40000>;
+			console-size = <0x100000>;
+			pmsg-size = <0x100000>;
+			unbuffered;
+			no-map;
+		};
+
+		consys_mem: memory@50000000 {
+			reg = <0x00 0x50000000 0x00 0x400000>;
+			no-map;
+		};
+
+		wifi_mem: memory@50800000 {
+			reg = <0x00 0x50800000 0x00 0x300000>;
+			no-map;
+		};
+
+		pstore_lk: memory@47c90000 {
 			reg = <0x00 0x47c90000 0x00 0xe0000>;
-			stdout-path = "serial0:921600n8";
 		};
 
 		ram_console: memory@47c80000 {
@@ -122,20 +146,214 @@
 		};
 	};
 
-//	vbus_reg: vbus-reg {
-//		compatible = "regulator-fixed";
-//		regulator-name = "usb_vbus";
-//		regulator-min-microvolt = <5000000>;
-//		regulator-max-microvolt = <5000000>;
-//	};
-//
 	mt6357_vusb33_fixed_reg: ldo-vusb33 {
 		compatible = "regulator-fixed";
 		regulator-name = "vusb33-reg";
 		regulator-min-microvolt = <3300000>;
 		regulator-max-microvolt = <3300000>;
 		regulator-enable-ramp-delay = <264>;
+	};
 
+	usb_p2_vbus: regulator-usb-p2-vbus {
+		compatible = "regulator-fixed";
+		regulator-name = "usb-p2-vbus";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+	};
+
+	/* CONSYS hardware startup + ROM patch. */
+	consys: consys@18002000 {
+		compatible = "mediatek,mt6765-consys";
+		#address-cells = <2>;
+		#size-cells = <2>;
+
+		reg = <0 0x18002000 0 0x1000>,	/* 0: mcu */
+		      <0 0x10007000 0 0x100>,	/* 1: ap_rgu */
+		      <0 0x10001000 0 0x1000>,	/* 2: topckgen */
+		      <0 0x10006000 0 0x1000>,	/* 3: spm */
+		      <0 0x18007000 0 0x1000>,	/* 4: hif_on */
+		      <0 0x180b1000 0 0x1000>,	/* 5: top_misc_off */
+		      <0 0x180a3000 0 0x1000>,	/* 6: cfg_on */
+		      <0 0 0 0>,			/* 7: unused */
+		      <0 0x180c1000 0 0x1000>,	/* 8: top_misc_on */
+		      <0 0x18004000 0 0x1000>,	/* 9: pdma */
+		      <0 0 0 0>,			/* 10: unused */
+		      <0 0 0 0>,			/* 11: unused */
+		      <0 0x1020e000 0 0x1000>;	/* 12: infracfg */
+
+		interrupts = <GIC_SPI 267 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 269 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 270 IRQ_TYPE_LEVEL_HIGH>;
+		memory-region = <&consys_mem>;
+		power-domains = <&spm MT6765_POWER_DOMAIN_CONN>;
+
+		vcn18-supply = <&mt6357_vcn18_reg>;
+		vcn28-supply = <&mt6357_vcn28_reg>;
+		vcn33_bt-supply = <&mt6357_vcn33_bt_reg>;
+
+		mediatek,adie-pinmux-base = /bits/ 64 <0x10005000>;
+		mediatek,adie-drv-base = /bits/ 64 <0x10002c00>;
+	};
+
+	/*
+	 * BTIF as 8250 UART + serdev STP bridge.
+	 * The 8250 node provides MMIO UART access; the child serdev node binds
+	 * the STP bridge driver which registers an stp_host for stp_bt/raw_wmt.
+	 */
+	btif: serial@1100c000 {
+		compatible = "mediatek,mtk-btif";
+		reg = <0 0x1100c000 0 0x1000>;
+		interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&infracfg CLK_IFR_BTIF>;
+		clock-names = "baud";
+		reg-shift = <2>;
+		reg-io-width = <4>;
+		status = "okay";
+
+		btif_stp: bluetooth {
+			compatible = "mediatek,mt6765-stp-btif";
+			current-speed = <115200>;
+		};
+	};
+
+	/* Test topology: loopback host + hub with a Wi-Fi WMT client. */
+	stp_loopback: stp {
+		compatible = "stp-host,loopback";
+	};
+
+	stp_hub {
+		compatible = "stp-hub";
+		stp-host = <&stp_loopback>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		wifi_wmt@4 {
+			reg = <4>;
+			compatible = "stp-client,wifi";
+			consys = <&consys>;
+		};
+
+		raw@9 {
+			reg = <9>;
+			compatible = "stp-client,raw";
+		};
+	};
+
+	stp_hub_bt {
+		compatible = "stp-hub";
+		stp-host = <&btif_stp>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		bt@0 {
+			reg = <0>;
+			compatible = "stp-client,bt";
+		};
+
+		raw_wmt@4 {
+			reg = <4>;
+			compatible = "stp-client,raw";
+		};
+	};
+
+	/* Wi-Fi AXI device inside CONSYS; fullmac driver binds to this. */
+	wifi@18000000 {
+		compatible = "mediatek,wifi";
+		reg = <0 0x18000000 0 0x100000>;
+		interrupts = <GIC_SPI 268 IRQ_TYPE_LEVEL_LOW>;
+		memory-region = <&wifi_mem>;
+	};
+
+	mddriver: mddriver@10014000 {
+		compatible = "mediatek,mddriver", "mediatek,mddriver-mt6765";
+
+		reg = <0 0x10014000 0 0x1000>,
+		      <0 0x1021b000 0 0x1000>,
+		      <0 0x10209000 0 0x1000>,
+		      <0 0x1020a000 0 0x1000>;
+		reg-names = "cldma_ap", "cldma_md", "ccif_ap", "ccif_md";
+
+		interrupts = <GIC_SPI 165 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 148 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 149 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 261 IRQ_TYPE_EDGE_FALLING>;
+		interrupt-names = "cldma", "ccif_ap", "ccif_md", "md_wdt";
+
+		mediatek,mdhif_type = <3>;	/* CLDMA */
+		mediatek,md_id = <0>;		/* MD_SYS1 */
+		mediatek,md_generation = <0x1895>;
+		mediatek,offset_apon_md1 = <0x1c24>;
+		mediatek,cldma_capability = <6>;
+		mediatek,ap_plat_info = <6765>;
+
+		ccci,modem_info_v2 = <0 0 0 0 0 0 0 0 0 0 0 0>;
+
+		_vmodem-supply = <&mt6357_vmodem_reg>;
+
+		clocks = <&infracfg CLK_IFR_CLDMA_BCLK>,
+			 <&infracfg CLK_IFR_CCIF_AP>,
+			 <&infracfg CLK_IFR_CCIF_MD>,
+			 <&infracfg CLK_IFR_CCIF1_AP>,
+			 <&infracfg CLK_IFR_CCIF1_MD>,
+			 <&infracfg CLK_IFR_CCIF2_AP>,
+			 <&infracfg CLK_IFR_CCIF2_MD>,
+			 <&topckgen CLK_TOP_MD_26M>,
+			 <&topckgen CLK_TOP_MD_32K>;
+		clock-names = "infra-cldma-bclk",
+			      "infra-ccif-ap", "infra-ccif-md",
+			      "infra-ccif1-ap", "infra-ccif1-md",
+			      "infra-ccif2-ap", "infra-ccif2-md",
+			      "md-26m", "md-32k";
+
+		status = "okay";
+	};
+
+	bat_profile: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <5000000>;
+		voltage-min-design-microvolt = <3400000>;
+		voltage-max-design-microvolt = <4400000>;
+		internal-resistance-micro-ohms = <100000>;
+	};
+
+	/*
+	 * Bit-bang the LCD bias bus on GPIO161/GPIO162 instead of i2c6
+	 * (0x1100d000), which times out on this board.
+	 */
+	i2c_lcd_bias: i2c-lcd-bias {
+		compatible = "i2c-gpio";
+		scl-gpios = <&pio 161 GPIO_ACTIVE_HIGH>;
+		sda-gpios = <&pio 162 GPIO_ACTIVE_HIGH>;
+		i2c-gpio,delay-us = <5>;
+
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		pinctrl-0 = <&i2c6_gpio_pins>;
+		pinctrl-names = "default";
+
+		tps65132@3e {
+			compatible = "ti,tps65132";
+			reg = <0x3e>;
+
+			outp {
+				regulator-name = "lcd-bias-pos";
+				regulator-min-microvolt = <5900000>;
+				regulator-max-microvolt = <5900000>;
+				regulator-always-on;
+				regulator-boot-on;
+				enable-gpios = <&pio 168 GPIO_ACTIVE_HIGH>;
+			};
+
+			outn {
+				regulator-name = "lcd-bias-neg";
+				regulator-min-microvolt = <5900000>;
+				regulator-max-microvolt = <5900000>;
+				regulator-always-on;
+				regulator-boot-on;
+				enable-gpios = <&pio 173 GPIO_ACTIVE_HIGH>;
+			};
+		};
 	};
 };
 
@@ -187,39 +405,118 @@
 	sram-supply = <&mt6357_vsram_proc_reg>;
 };
 
+&dsi_phy {
+	status = "okay";
+};
+
+&rdma0 {
+	port {
+		rdma0_out: endpoint {
+			remote-endpoint = <&dsi_in>;
+		};
+	};
+};
+
+&dsi {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	vcc-supply = <&mt6357_vio18_reg>;
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			dsi_in: endpoint {
+				remote-endpoint = <&rdma0_out>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+			dsi_out: endpoint {
+				remote-endpoint = <&panel_in>;
+			};
+		};
+	};
+
+	panel@0 {
+		/*
+		 * Generic "helitai" compatible: the driver tells FT8006S and
+		 * NT36525B panels apart by reading the panel ID at prepare()
+		 * time.  The second entry keeps older DTBs/drivers working.
+		 */
+		compatible = "boe,helitai", "boe,ft8006s";
+		reg = <0>;
+
+		reset-gpios = <&pio 45 GPIO_ACTIVE_LOW>;
+		/* Backlight enable rail (LCM-owned, active high). */
+		backlight-gpios = <&pio 154 GPIO_ACTIVE_HIGH>;
+
+		status = "okay";
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&dsi_out>;
+			};
+		};
+	};
+};
+
 &usb2 {
 	status = "okay";
 
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+	pinctrl-0 = <&usb_pins>;
+	pinctrl-names = "default";
+	role-switch-default-mode = "peripheral";
+	usb-role-switch;
+
 	usb_con: connector {
-		compatible = "usb-b-connector";
+		compatible = "gpio-usb-b-connector", "usb-b-connector";
 		type = "micro";
+		id-gpios = <&pio 41 GPIO_ACTIVE_HIGH>;
+		vbus-supply = <&usb_p2_vbus>;
 	};
 };
 
 &u2phy {
 	status = "okay";
 	phy-supply = <&mt6357_vusb33_fixed_reg>;
-
 };
 
 &u2port {
 	clocks = <&topckgen CLK_TOP_USB20_48M_EN>;
 };
 
+&i2c3 {
+	status = "okay";
+	clock-frequency = <100000>;
+};
 
+&i2c4 {
+	status = "okay";
+	clock-frequency = <100000>;
+};
 
 &i2c5 {
 	status = "okay";
 
+	mediatek,use-push-pull;
+
 	pinctrl-0 = <&i2c5_pins>;
 	pinctrl-names = "default";
+	clock-frequency = <100000>;
 
 	pmic@34 {
 		compatible = "mediatek,mt6370";
 		reg = <0x34>;
 		wakeup-source;
 		interrupts-extended = <&pio 3 IRQ_TYPE_LEVEL_LOW>;
-phy-supply = <&mt6357_vusb33_fixed_reg>;
 		interrupt-controller;
 		#interrupt-cells = <1>;
 
@@ -227,15 +524,15 @@ phy-supply = <&mt6357_vusb33_fixed_reg>;
 			compatible = "mediatek,mt6370-adc";
 			#io-channel-cells = <1>;
 		};
-//
-//		mt6370_backlight: backlight {
-//			compatible = "mediatek,mt6370-backlight";
-//
-//			max-brightness = <1024>;
-//			default-brightness = <1024>;
-//
-//			mediatek,bled-channel-use = /bits/ 8 <15>;
-//		};
+
+		mt6370_backlight: backlight {
+			compatible = "mediatek,mt6370-backlight";
+
+			max-brightness = <1024>;
+			default-brightness = <1024>;
+
+			mediatek,bled-channel-use = /bits/ 8 <15>;
+		};
 
 		mt6370_charger: charger {
 			compatible = "mediatek,mt6370-charger";
@@ -251,49 +548,6 @@ phy-supply = <&mt6357_vusb33_fixed_reg>;
 				regulator-max-microamp = <3000000>;
 			};
 		};
-
-//		mt6370_indicator: indicator {
-//			compatible = "mediatek,mt6370-indicator";
-//			#address-cells = <1>;
-//			#size-cells = <0>;
-//
-//			status = "disabled";
-//		};
-//
-//		mt6370_flashlight: flashlight {
-//			compatible = "mediatek,mt6370-flashlight";
-//			#address-cells = <1>;
-//			#size-cells = <0>;
-//
-//			led@0 {
-//				reg = <0>;
-//				led-sources = <0>;
-//				function = LED_FUNCTION_FLASH;
-//				color = <LED_COLOR_ID_WHITE>;
-//				function-enumerator = <1>;
-//				led-max-microamp = <200000>;
-//				flash-max-microamp = <500000>;
-//				flash-max-timeout-us = <1248000>;
-//			};
-//
-//			led@1 {
-//				reg = <1>;
-//				led-sources = <1>;
-//				function = LED_FUNCTION_FLASH;
-//				color = <LED_COLOR_ID_WHITE>;
-//				function-enumerator = <2>;
-//				led-max-microamp = <200000>;
-//				flash-max-microamp = <500000>;
-//				flash-max-timeout-us = <1248000>;
-//			};
-//		};
-//
-//		tcpc {
-//			compatible = "mediatek,mt6370-tcpc";
-//			interrupts-extended = <&pio 4 IRQ_TYPE_LEVEL_LOW>;
-//
-//			status = "disabled";
-//		};
 
 		regulators {
 			mt6370_dsvbst_reg: dsvbst {
@@ -325,6 +579,22 @@ phy-supply = <&mt6357_vusb33_fixed_reg>;
 			};
 		};
 	};
+
+	charger: charger@6b {
+		compatible = "ti,bq25601";
+		reg = <0x6b>;
+
+		input-voltage-limit-microvolt = <4500000>;
+		input-current-limit-microamp = <500000>;
+		ti,watchdog-timeout-ms = <0>;
+		ti,no-thermistor;
+
+		status = "disabled";
+	};
+};
+
+&i2c6 {
+	status = "disabled";
 };
 
 &mt6357_pmic {
@@ -332,6 +602,15 @@ phy-supply = <&mt6357_vusb33_fixed_reg>;
 	interrupt-parent = <&pio>;
 	interrupts = <144 IRQ_TYPE_LEVEL_HIGH>;
 	#interrupt-cells = <2>;
+
+	keys {
+		/*
+		 * Let the PMIC itself reset the phone when the power key is
+		 * held (vendor mt6357.dtsi sets the same).
+		 */
+		mediatek,long-press-mode = <1>;
+		power-off-time-sec = <0>;
+	};
 };
 
 &mt6357_vdram_reg {
@@ -344,19 +623,13 @@ phy-supply = <&mt6357_vusb33_fixed_reg>;
 	pinctrl-0 = <&mmc0_pins_default>;
 	pinctrl-1 = <&mmc0_pins_uhs>;
 	bus-width = <8>;
-	cap-mmc-highspeed;
-	mmc-ddr-1_8v;
-	mmc-hs200-1_8v;
-	mmc-hs400-1_8v;
-	cap-mmc-hw-reset;
-//	no-sdio;no-sd;
-	supports-cqe;
-	cap-mmc-hw-reset;
-	max-frequency = <200000000>;
+	/* HS400/HS200/DDR52 are unstable here; use legacy MMC at 26 MHz. */
+	no-sdio;
+	no-sd;
+	max-frequency = <26000000>;
 	non-removable;
 	vmmc-supply = <&mt6357_vemc_reg>;
 	vqmmc-supply = <&mt6357_vio18_reg>;
-	hs400-ds-delay = <0x12814>;
 };
 
 &mmc1 {
@@ -392,75 +665,126 @@ phy-supply = <&mt6357_vusb33_fixed_reg>;
 		};
 	};
 
+	i2c3_pins: i2c3-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO50__FUNC_SCL3>,
+				 <PINMUX_GPIO51__FUNC_SDA3>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
 	i2c5_pins: i2c5-pins {
 		pins-bus {
 			pinmux = <PINMUX_GPIO48__FUNC_SCL5>,
 				 <PINMUX_GPIO49__FUNC_SDA5>;
-			bias-disable;
+			input-enable;
+		};
+	};
+
+	i2c6_pins: i2c6-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO161__FUNC_SCL6>,
+				 <PINMUX_GPIO162__FUNC_SDA6>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	/* Same pads as i2c6_pins, but as plain GPIOs for the i2c-gpio bus. */
+	i2c6_gpio_pins: i2c6-gpio-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO161__FUNC_GPIO161>,
+				 <PINMUX_GPIO162__FUNC_GPIO162>;
+			bias-pull-up;
+			input-enable;
+			drive-strength = <3>;
+		};
+	};
+
+	spi3_pins: spi3-pins {
+		pins_mi {
+			pinmux = <PINMUX_GPIO21__FUNC_SPI3_MI>;
+			input-enable;
+			drive-strength = <3>;
+		};
+
+		pins_cmd_dat {
+			pinmux = <PINMUX_GPIO22__FUNC_SPI3_CSB>,
+				 <PINMUX_GPIO23__FUNC_SPI3_MO>,
+				 <PINMUX_GPIO24__FUNC_SPI3_CLK>;
+			drive-strength = <3>;
 		};
 	};
 
 	mmc0_pins_default: mmc0-pins-default {
+		/* LK sets all MSDC0 pins to mode 1; mode 2 permutes the DAT lines. */
 		pins_cmd_dat {
-			pinmux = <PINMUX_GPIO129__FUNC_MSDC0_DAT0>,
-				 <PINMUX_GPIO127__FUNC_MSDC0_DAT1>,
-				 <PINMUX_GPIO126__FUNC_MSDC0_DAT2>,
+			pinmux = <PINMUX_GPIO123__FUNC_MSDC0_DAT0>,
+				 <PINMUX_GPIO128__FUNC_MSDC0_DAT1>,
+				 <PINMUX_GPIO125__FUNC_MSDC0_DAT2>,
 				 <PINMUX_GPIO132__FUNC_AUX1_MSDC0_DAT3>,
-				 <PINMUX_GPIO123__FUNC_MSDC0_DAT4>,
-				 <PINMUX_GPIO125__FUNC_MSDC0_DAT5>,
-				 <PINMUX_GPIO128__FUNC_MSDC0_DAT6>,
-				 <PINMUX_GPIO130__FUNC_AUX2_MSDC0_DAT7>,
-				 <PINMUX_GPIO122__FUNC_AUX2_MSDC0_CMD>;
+				 <PINMUX_GPIO126__FUNC_MSDC0_DAT4>,
+				 <PINMUX_GPIO129__FUNC_MSDC0_DAT5>,
+				 <PINMUX_GPIO127__FUNC_MSDC0_DAT6>,
+				 <PINMUX_GPIO130__FUNC_AUX1_MSDC0_DAT7>,
+				 <PINMUX_GPIO122__FUNC_AUX1_MSDC0_CMD>;
 			input-enable;
 			drive-strength = <3>;
 			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
 		};
 
 		pins_clk {
-			pinmux = <PINMUX_GPIO124__FUNC_AUX2_MSDC0_CLK>;
+			pinmux = <PINMUX_GPIO124__FUNC_AUX1_MSDC0_CLK>;
 			drive-strength = <3>;
 			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
 		};
 
 		pins_rst {
-			pinmux = <PINMUX_GPIO133__FUNC_AUX2_MSDC0_RSTB>;
+			pinmux = <PINMUX_GPIO133__FUNC_AUX1_MSDC0_RSTB>;
 			drive-strength = <3>;
-			bias-pull-down = <MTK_PUPD_SET_R1R0_01>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+
+		pins_ds {
+			pinmux = <PINMUX_GPIO131__FUNC_AUX1_MSDC0_DSL>;
+			drive-strength = <3>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
 		};
 	};
 
 	mmc0_pins_uhs: mmc0-pins-uhs {
 		pins_cmd_dat {
-			pinmux = <PINMUX_GPIO129__FUNC_MSDC0_DAT0>,
-				 <PINMUX_GPIO127__FUNC_MSDC0_DAT1>,
-				 <PINMUX_GPIO126__FUNC_MSDC0_DAT2>,
+			pinmux = <PINMUX_GPIO123__FUNC_MSDC0_DAT0>,
+				 <PINMUX_GPIO128__FUNC_MSDC0_DAT1>,
+				 <PINMUX_GPIO125__FUNC_MSDC0_DAT2>,
 				 <PINMUX_GPIO132__FUNC_AUX1_MSDC0_DAT3>,
-				 <PINMUX_GPIO123__FUNC_MSDC0_DAT4>,
-				 <PINMUX_GPIO125__FUNC_MSDC0_DAT5>,
-				 <PINMUX_GPIO128__FUNC_MSDC0_DAT6>,
-				 <PINMUX_GPIO130__FUNC_AUX2_MSDC0_DAT7>,
-				 <PINMUX_GPIO122__FUNC_AUX2_MSDC0_CMD>;
+				 <PINMUX_GPIO126__FUNC_MSDC0_DAT4>,
+				 <PINMUX_GPIO129__FUNC_MSDC0_DAT5>,
+				 <PINMUX_GPIO127__FUNC_MSDC0_DAT6>,
+				 <PINMUX_GPIO130__FUNC_AUX1_MSDC0_DAT7>,
+				 <PINMUX_GPIO122__FUNC_AUX1_MSDC0_CMD>;
 			input-enable;
 			drive-strength = <4>;
 			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
 		};
 
 		pins_clk {
-			pinmux = <PINMUX_GPIO124__FUNC_AUX2_MSDC0_CLK>;
+			pinmux = <PINMUX_GPIO124__FUNC_AUX1_MSDC0_CLK>;
 			drive-strength = <4>;
 			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
 		};
 
 		pins_ds {
-			pinmux = <PINMUX_GPIO131__FUNC_AUX2_MSDC0_DSL>;
+			pinmux = <PINMUX_GPIO131__FUNC_AUX1_MSDC0_DSL>;
 			drive-strength = <4>;
 			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
 		};
 
 		pins_rst {
-			pinmux = <PINMUX_GPIO133__FUNC_AUX2_MSDC0_RSTB>;
+			pinmux = <PINMUX_GPIO133__FUNC_AUX1_MSDC0_RSTB>;
 			drive-strength = <3>;
-			bias-pull-down = <MTK_PUPD_SET_R1R0_01>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
 		};
 	};
 
@@ -491,7 +815,7 @@ phy-supply = <&mt6357_vusb33_fixed_reg>;
 	uart0_pins: uart0-pins {
 		pins {
 			pinmux = <PINMUX_GPIO95__FUNC_URXD0>,
-					 <PINMUX_GPIO96__FUNC_UTXD0>;
+				 <PINMUX_GPIO96__FUNC_UTXD0>;
 		};
 	};
 
@@ -509,34 +833,32 @@ phy-supply = <&mt6357_vusb33_fixed_reg>;
 	};
 };
 
-&usb2 {
-  status = "okay";
-
-  dr_mode = "otg";
-  maximum-speed = "high-speed";
-  pinctrl-0 = <&usb_pins>;
-  pinctrl-names = "default";
-  role-switch-default-mode = "peripheral";
-  usb-role-switch;
-
-  usb_con: connector {
-    compatible = "gpio-usb-b-connector", "usb-b-connector";
-    type = "micro";
-    id-gpios = <&pio 41 GPIO_ACTIVE_HIGH>;
-    vbus-supply = <&mt6370_otg_vbus>;
-  };
-};
-
-&u2phy {
-  status = "okay";
-
-};
-
 &uart0 {
 	status = "okay";
 };
 
 &iommu {
-	status = "disabled";
+	status = "okay";
 };
 
+&auxadc {
+	status = "okay";
+};
+
+&spi3 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	mediatek,pad-select = <0>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi3_pins>;
+
+	touchscreen@0 {
+		compatible = "focaltech,ft8006s";
+		reg = <0>;
+		spi-max-frequency = <1000000>;
+		reset-gpios = <&pio 174 GPIO_ACTIVE_LOW>;
+		interrupt-parent = <&pio>;
+		interrupts = <0 IRQ_TYPE_EDGE_FALLING>;
+	};
+};
