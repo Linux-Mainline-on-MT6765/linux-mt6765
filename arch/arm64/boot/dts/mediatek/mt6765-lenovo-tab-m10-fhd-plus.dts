@@ -2360,6 +2360,23 @@
 	status = "okay";
 };
 
+&soc_data {
+	status = "disabled";
+};
+
+&efuse {
+	/delete-node/ socinfo-data1@4c;
+	/delete-node/ socinfo-data2@60;
+
+	socinfo-data1@7a0 {
+		reg = <0x7a0 0x4>;
+	};
+
+	socinfo-data2@7e0 {
+		reg = <0x7e0 0x4>;
+	};
+};
+
 &wdma0 {
 	status = "disabled";
 };
