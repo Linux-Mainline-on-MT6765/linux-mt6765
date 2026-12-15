@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/mediatek,mt6765-mt6357.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6765 and MT6357 sound card
+
+maintainers:
+  - Yassin D. <yassin@example.com>
+
+properties:
+  compatible:
+    const: mediatek,mt6765-mt6357
+  model: true
+  mediatek,platform:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Audio front end controller.
+  mediatek,audio-codec:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: MT6357 audio codec.
+  mediatek,connsys-fm:
+    type: boolean
+    description: Enable the CONNSYS I2S FM capture backend.
+  audio-routing: true
+  aux-devs: true
+  speaker-amp-gpios:
+    minItems: 1
+    maxItems: 2
+    description: Pulse-coded external speaker amplifier enables.
+  hp-det-gpios:
+    maxItems: 1
+    description: Headphone insertion detection GPIO.
+  pinctrl-0: true
+  pinctrl-1: true
+  pinctrl-2: true
+  pinctrl-3: true
+  pinctrl-4: true
+  pinctrl-5: true
+  pinctrl-names:
+    minItems: 1
+    maxItems: 6
+
+required:
+  - compatible
+  - mediatek,platform
+
+additionalProperties: false
+...
