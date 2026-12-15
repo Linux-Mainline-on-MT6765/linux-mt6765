@@ -28,6 +28,8 @@
 		mmc0 = &mmc0;
 		mmc1 = &mmc1;
 		serial0 = &uart0;
+		serial1 = &btif;
+		btif = &btif;
 	};
 
 	chosen {
@@ -99,19 +101,25 @@
 		mediatek,adie-drv-base = /bits/ 64 <0x10002c00>;
 	};
 
-	/* [CODE] Same reg/IRQ layout as the stock vendor DTB (repack/dts).
-	 * Clock IDs below are mainline infracfg indices, not vendor indices.
+	/*
+	 * [UNVERIFIED] BTIF as 8250 UART + serdev STP bridge.
+	 * The 8250 node provides MMIO UART access; the child serdev node binds the
+	 * STP bridge driver which registers an stp_host for stp_bt/raw_wmt clients.
 	 */
-	btif: btif@1100c000 {
-		compatible = "mediatek,btif";
-		reg = <0 0x1100c000 0 0x1000>,
-		      <0 0x11000880 0 0x80>,
-		      <0 0x11000900 0 0x80>;
-		interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>,
-			     <GIC_SPI 132 IRQ_TYPE_LEVEL_LOW>,
-			     <GIC_SPI 133 IRQ_TYPE_LEVEL_LOW>;
-		clocks = <&infracfg CLK_IFR_BTIF>, <&infracfg CLK_IFR_AP_DMA>;
-		clock-names = "btifc", "apdmac";
+	btif: serial@1100c000 {
+		compatible = "mediatek,mtk-btif";
+		reg = <0 0x1100c000 0 0x1000>;
+		interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&infracfg CLK_IFR_BTIF>;
+		clock-names = "baud";
+		reg-shift = <2>;
+		reg-io-width = <4>;
+		status = "okay";
+
+		btif_stp: bluetooth {
+			compatible = "mediatek,mt6765-stp-btif";
+			current-speed = <115200>;
+		};
 	};
 
 	/* Test topology: loopback host + hub with a Wi-Fi WMT client. */
@@ -164,7 +172,7 @@
 	 */
 	stp_hub_bt {
 		compatible = "stp-hub";
-		stp-host = <&btif>;
+		stp-host = <&btif_stp>;
 		#address-cells = <1>;
 		#size-cells = <0>;
 
@@ -654,7 +662,12 @@
 	};
 
 	panel@0 {
-		compatible = "boe,ft8006s";
+		/*
+		 * Generic "helitai" compatible: the driver tells FT8006S and
+		 * NT36525B panels apart by reading the panel ID at prepare()
+		 * time.  The second entry keeps older DTBs/drivers working.
+		 */
+		compatible = "boe,helitai", "boe,ft8006s";
 		reg = <0>;
 
 		reset-gpios = <&pio 45 GPIO_ACTIVE_LOW>;
@@ -1070,6 +1083,22 @@
 		};
 	};
 
+	/*
+	 * SPI3 is the touch bus (vendor DT: touch@0 under spi@11013000).
+	 * MI=21, CSB=22, MO=23, CLK=24, all function 1.  The touch controller
+	 * itself is not claimed by a kernel driver; spi3 is only enabled so
+	 * that the spidev child below lets utils/tp_probe.c talk to it.
+	 */
+	spi3_pins: spi3-pins {
+		pins_cmd_dat {
+			pinmux = <PINMUX_GPIO21__FUNC_SPI3_MI>,
+				 <PINMUX_GPIO22__FUNC_SPI3_CSB>,
+				 <PINMUX_GPIO23__FUNC_SPI3_MO>,
+				 <PINMUX_GPIO24__FUNC_SPI3_CLK>;
+			drive-strength = <3>;
+		};
+	};
+
 	mmc0_pins_default: mmc0-pins-default {
 		/* LK sets all MSDC0 pins to mode 1; mode 2 permutes the DAT lines. */
 		pins_cmd_dat {
@@ -1287,3 +1316,32 @@
 };
 
 
+
+/*
+ * Touch bus (vendor DT: touch@0 on spi@11013000).  FocalTech FT8006S-AA is
+ * confirmed on the FT panel phone (tp_probe: boot id 86 32, FW upload OK,
+ * touch events read).  NT36525B is the other panel's touch controller.
+ *
+ * The out-of-tree module drivers/touch_ft8006s/ft8006s.c binds the FT node.
+ * spidev is intentionally not used on the same CS (it conflicted with a real
+ * driver); tp_probe was used for bring-up only.
+ *
+ * Reset is GPIO174 (active low).  INT is GPIO0 (live DT, edge falling).
+ */
+&spi3 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	mediatek,pad-select = <0>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi3_pins>;
+
+	touchscreen@0 {
+		compatible = "focaltech,ft8006s";
+		reg = <0>;
+		spi-max-frequency = <1000000>;
+		reset-gpios = <&pio 174 GPIO_ACTIVE_LOW>;
+		interrupt-parent = <&pio>;
+		interrupts = <0 IRQ_TYPE_EDGE_FALLING>;
+	};
+};

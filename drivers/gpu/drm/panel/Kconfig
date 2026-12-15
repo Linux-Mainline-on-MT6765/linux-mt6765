@@ -144,14 +144,16 @@ config DRM_PANEL_FEIYANG_FY07024DI26A30D
 	  Say Y if you want to enable support for panels based on the
 	  Feiyang FY07024DI26A30-D MIPI-DSI interface.
 
-config DRM_PANEL_FT8006S
-	tristate "BOE FT8006S 720x1600 MIPI-DSI LCD panel"
+config DRM_PANEL_HELITAI
+	tristate "BOE Helitai 720x1600 MIPI-DSI LCD panel (FT8006S/NT36525B)"
 	depends on OF
 	depends on DRM_MIPI_DSI
 	help
-	  Say Y if you want to enable support for the BOE FT8006S
-	  4-lane 720x1600 video mode panel ("helitai" module) found in
-	  MediaTek MT6765 based phones such as the Redmi 9C.
+	  Say Y if you want to enable support for the BOE "helitai" 4-lane
+	  720x1600 video mode panel family found in MediaTek MT6765 based
+	  phones such as the Redmi 9C.  Both the FocalTech FT8006S and the
+	  Novatek NT36525B variants are supported and told apart by reading
+	  the panel ID once the DSI link is up.
 
 config DRM_PANEL_DSI_CM
 	tristate "Generic DSI command mode panels"

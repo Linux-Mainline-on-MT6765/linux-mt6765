@@ -258,6 +258,8 @@ struct mtk_dsi {
 	int last_transfer_errno;
 	u8 last_transfer_type;
 	u8 last_transfer_command;
+	/* Raw 16 byte panel answer window of the last read, for diagnostics. */
+	u8 last_rx[16];
 	atomic_t irq_data;
 	wait_queue_head_t irq_wait_queue;
 	struct mutex lock;
@@ -1267,6 +1269,8 @@ static int mt6765_dsi_state_show(struct seq_file *s, void *unused)
 		   dsi->poweron_count, dsi->poweroff_count, dsi->transfer_count,
 		   dsi->transfer_errors, dsi->last_transfer_errno,
 		   dsi->last_transfer_type, dsi->last_transfer_command);
+	seq_printf(s, "last_rx=%*phN\n", (int)sizeof(dsi->last_rx),
+		   dsi->last_rx);
 	/* Do not wake the link or touch MMIO while its clocks are off. */
 	if (dsi->refcount) {
 		seq_printf(s, "registers_valid=1 start=0x%08x mode=0x%08x "
@@ -1629,7 +1633,14 @@ static void mt6765_dsi_cmdq(struct mtk_dsi *dsi, const struct mipi_dsi_msg *msg,
 		config |= BTA;
 	if (mipi_dsi_packet_format_is_long(msg->type))
 		config |= LONG_PACKET;
-	if (!(msg->flags & MIPI_DSI_MSG_USE_LPM))
+	/*
+	 * DCS reads must be sent in low-power (LPDT) mode: that is what the
+	 * vendor host does (read command CONFG = BTA only, no HSTX bit) and
+	 * panels answer in HS mode with garbage or not at all otherwise.
+	 * Writes keep using HS.
+	 */
+	if (!MTK_DSI_HOST_IS_READ(msg->type) &&
+	    !(msg->flags & MIPI_DSI_MSG_USE_LPM))
 		config |= HSTX;
 
 	if (config & BTA) {
@@ -1722,13 +1733,45 @@ static ssize_t mt6765_dsi_transfer(struct mtk_dsi *dsi, const struct mipi_dsi_ms
 	mtk_dsi_start(dsi);
 	started = true;
 	if (read) {
-		ret = mtk_dsi_wait_for_irq_done(dsi, LPRX_RD_RDY_INT_FLAG, 2000);
-		if (ret)
-			goto restore_mode;
-		for (i = 0; i < sizeof(data); i += 4)
-			put_unaligned_le32(readl(dsi->regs + DSI_RX_DATA0 + i), data + i);
-		mtk_dsi_mask(dsi, DSI_RACK, RACK, RACK);
-		acked = true;
+		unsigned int retries = 5;
+
+		for (;;) {
+			/*
+			 * Panel DCS reads answer within a frame; a command the
+			 * panel does not implement never answers.  Keep that
+			 * failure short: the panel driver probes the ID with a
+			 * possibly unsupported read during its first prepare().
+			 */
+			ret = mtk_dsi_wait_for_irq_done(dsi, LPRX_RD_RDY_INT_FLAG,
+							200);
+			if (ret)
+				goto restore_mode;
+			for (i = 0; i < sizeof(data); i += 4)
+				put_unaligned_le32(readl(dsi->regs +
+							 DSI_RX_DATA0 + i),
+						   data + i);
+			memcpy(dsi->last_rx, data, sizeof(dsi->last_rx));
+			mtk_dsi_mask(dsi, DSI_RACK, RACK, RACK);
+			acked = true;
+
+			/*
+			 * 0x02 is an acknowledge/error report: the panel got
+			 * the command but has no data ready yet.  The vendor
+			 * host re-issues the read in that case (max 5 tries).
+			 */
+			if ((data[0] & 0x3f) !=
+			    MIPI_DSI_RX_ACKNOWLEDGE_AND_ERROR_REPORT)
+				break;
+			if (!--retries) {
+				ret = -EIO;
+				goto restore_mode;
+			}
+			mtk_dsi_wait_for_idle(dsi);
+			mt6765_dsi_clear_irq(dsi, LPRX_RD_RDY_INT_FLAG |
+					     CMD_DONE_INT_FLAG);
+			mt6765_dsi_cmdq(dsi, msg, &packet);
+			mtk_dsi_start(dsi);
+		}
 	}
 	ret = mtk_dsi_wait_for_irq_done(dsi, CMD_DONE_INT_FLAG, 2000);
 	if (ret)

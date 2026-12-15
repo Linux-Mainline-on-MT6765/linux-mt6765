@@ -2499,6 +2499,8 @@ fail:
 static void wfwdl_disconn_work(struct work_struct *work)
 {
 	struct wfwdl *w = container_of(work, struct wfwdl, disconn_work);
+	u8 deauth[26];
+	u8 bssid[ETH_ALEN];
 	u16 reason;
 	bool was_up;
 
@@ -2508,9 +2510,26 @@ static void wfwdl_disconn_work(struct work_struct *work)
 	WRITE_ONCE(w->associated, false);
 	reason = w->disconnect_reason;
 	WRITE_ONCE(w->conn.state, 0);
+	memcpy(bssid, w->conn.bssid, ETH_ALEN);
 	mutex_unlock(&w->cmd_mutex);
 	if (!w->ndev)
 		return;
+
+	/* Send a real deauth frame while the STA/BSS state is still active. */
+	if (was_up && !is_zero_ether_addr(bssid)) {
+		memset(deauth, 0, sizeof(deauth));
+		/* Frame Control: type=mgmt, subtype=deauth (0x00c0 LE). */
+		put_unaligned_le16(0x00c0, deauth + 0);
+		memcpy(deauth + 4, bssid, ETH_ALEN);		/* DA = AP */
+		memcpy(deauth + 10, w->mac_addr, ETH_ALEN);	/* SA = STA */
+		memcpy(deauth + 16, bssid, ETH_ALEN);		/* BSSID */
+		put_unaligned_le16(0, deauth + 22);		/* seq/frag */
+		put_unaligned_le16(reason, deauth + 24);	/* reason */
+		if (wfwdl_tx_mgmt_cmd(w, deauth, sizeof(deauth), false, NULL))
+			pr_crit("WFWD: deauth tx failed reason=%u\n", reason);
+		else
+			pr_crit("WFWD: deauth sent to %pM reason=%u\n", bssid, reason);
+	}
 
 	/* Release the STA channel privilege granted during connect so the
 	 * firmware can hop channels again for the next scan.
@@ -3924,7 +3943,6 @@ static void wfwdl_process_event_ring(struct wfwdl *w)
 
 static void wfwdl_process_data_ring(struct wfwdl *w)
 {
-	static u32 dbg_cnt, dbg_ring;
 	u32 cnt, cidx, didx, next, pending;
 	u16 len;
 	int i;
@@ -3945,20 +3963,12 @@ static void wfwdl_process_data_ring(struct wfwdl *w)
 
 		next = (cidx + 1) & (RX_DATA_SZ - 1);
 		rmb();
-		if ((READ_ONCE(w->scan_seq) || READ_ONCE(w->conn.state)) &&
-		    wfwdl_dbg_tick(&dbg_ring))
-			pr_crit("WFWD: data ring cnt=%u cidx=%u didx=%u "
-				"pending=%u next=%u next_w1=%08x\n",
-				cnt, cidx, didx, pending, next,
-				w->data_desc[next].w1);
 		if (!pending)
 			return;
 		if (!(w->data_desc[next].w1 & BIT(31)))
 			return;
 		len = w->data_buf[next][0] |
 		      (w->data_buf[next][1] << 8);
-		if (READ_ONCE(w->conn.state) || wfwdl_dbg_tick(&dbg_cnt))
-			wfwdl_dump_rx("data", w->data_buf[next], len, &dbg_cnt);
 		wfwdl_handle_rx_frame(w, w->data_buf[next], len);
 
 		fill_rxd(&w->data_desc[next], w->data_buf_dma[next],
@@ -3984,14 +3994,14 @@ static void wfwdl_drain_rx(struct wfwdl *w)
 	mutex_unlock(&w->rx_lock);
 }
 
-/* WPDMA interrupt now drives RX directly: the threaded handler ACKs the
- * interrupt and drains the rings in the same invocation instead of merely
- * waking poll_work.  Vendor kalDevReadIntStatus() ACKs INT_STA by writing
- * the read value back (W1C), and clears MCU2HOST_SW_INT_STA for the
- * software-error summary.  We keep the dynamic WPDMA mask untouched (as
- * the vendor does) -- IRQF_ONESHOT already prevents re-entry while the
- * thread runs, and the rings are drained before it returns.  The 10 ms
- * poll work remains enabled as a safety net in case an IRQ is lost.
+/*
+ * ACK the WPDMA interrupt and defer RX draining to poll_work.
+ *
+ * Draining directly in the threaded IRQ handler was observed to hit
+ * "sleeping function called from invalid context" (mutex_lock in
+ * wfwdl_drain_rx while preempt_count was corrupted / atomic context).
+ * Keep the IRQ handler minimal: ACK (W1C) and schedule the existing
+ * poll_work, which drains both rings in process context.
  */
 static irqreturn_t wfwdl_irq_thread(int irq, void *dev_id)
 {
@@ -4001,14 +4011,12 @@ static irqreturn_t wfwdl_irq_thread(int irq, void *dev_id)
 	if (!sta)
 		return IRQ_NONE;
 
-	/* ACK before draining: anything that arrives during the drain sets
-	 * INT_STA again and raises a fresh IRQ (no lost wake-ups). */
 	wr(w, WPDMA_INT_STA, sta);
 	if (sta & BIT(29))
 		wr(w, MCU2HOST_SW_INT_STA, ERROR_DETECT_MASK);
 
 	if (!READ_ONCE(w->removing))
-		wfwdl_drain_rx(w);
+		schedule_delayed_work(&w->poll_work, 0);
 	return IRQ_HANDLED;
 }
 
@@ -4798,11 +4806,10 @@ static netdev_tx_t wfwdl_net_xmit(struct sk_buff *skb,
 
 	/* EAPOL key exchange frames must stay unprotected even after the PTK
 	 * is installed; the 4-way handshake has to complete first.
+	 * ndo_start_xmit is atomic, so do not sleep here.
 	 */
 	eapol = skb->data[12] == 0x88 && skb->data[13] == 0x8e;
-	mutex_lock(&w->cmd_mutex);
-	protect = w->key_pairwise && !eapol;
-	mutex_unlock(&w->cmd_mutex);
+	protect = READ_ONCE(w->key_pairwise) && !eapol;
 
 	ret = wfwdl_tx_data_frame(w, skb->data, skb->len, false, protect, NULL);
 	if (ret) {

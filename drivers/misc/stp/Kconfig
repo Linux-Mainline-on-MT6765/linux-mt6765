@@ -16,6 +16,16 @@ config MTK_STP_BTIF
 	  CRC-16) and switches CONSYS to STP_BTIF_FULL through WMT.  Binds to
 	  the stock "mediatek,btif" DT node.
 
+config MTK_STP_BTIF_SERDEV
+	tristate "STP host bridge over BTIF 8250 serdev"
+	depends on MTK_STP && SERIAL_DEV_BUS
+	select CRC_CCITT
+	help
+	  STP host transport over a BTIF exposed as an 8250 UART (serdev).
+	  Parses/builds STP framing in software and registers an stp_host so
+	  existing STP clients (WMT, BT HCI, raw) can be used without the
+	  BTIF/APDMA MMIO driver.  Binds to "mediatek,mt6765-stp-btif".
+
 config MTK_STP_LOOPBACK
 	tristate "STP loopback host (test only)"
 	depends on MTK_STP

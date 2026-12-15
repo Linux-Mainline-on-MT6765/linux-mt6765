@@ -266,6 +266,16 @@
 		keys {
 			compatible = "mediatek,mt6357-keys";
 
+			/*
+			 * Let the PMIC itself reset the phone when the power
+			 * key is held (vendor mt6357.dtsi sets the same).
+			 * Without these the mainline driver programs
+			 * LP_DISABLE into TOP_RST_MISC and a long press does
+			 * nothing at all.
+			 */
+			mediatek,long-press-mode = <1>;
+			power-off-time-sec = <0>;
+
 			key-power {
 				linux,keycodes = <KEY_POWER>;
 				wakeup-source;
