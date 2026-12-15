@@ -1424,6 +1424,14 @@ config TOUCHSCREEN_HIMAX_HX83112B
 	  To compile this driver as a module, choose M here: the
 	  module will be called himax_hx83112b.
 
+config TOUCHSCREEN_HIMAX_HX83102D
+	tristate "Himax HX83102D no-flash SPI touchscreen"
+	depends on SPI_MASTER && GPIOLIB && REGULATOR
+	select FW_LOADER
+	help
+	  Support HX83102D touchscreens with panel-specific firmware
+	  loaded into SRAM, as used on the Realme C15.
+
 config TOUCHSCREEN_HIMAX_HX83102E
 	tristate "Himax hx83102e touchscreen driver"
 	depends on I2C
