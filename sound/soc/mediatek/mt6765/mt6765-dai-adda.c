@@ -136,8 +136,11 @@ static int mt6765_dai_int_adda_startup(struct snd_pcm_substream *substream,
 {
 	struct mtk_base_afe *afe = snd_soc_dai_get_drvdata(dai);
 	unsigned int stream = substream->stream;
+	int ret;
 
-	mt6765_afe_enable_main_clk(afe);
+	ret = mt6765_afe_enable_main_clk(afe);
+	if (ret)
+		return ret;
 
 	if (stream == SNDRV_PCM_STREAM_PLAYBACK) {
 		mt6765_afe_enable_top_cg(afe, MT6765_TOP_CG_DAC);

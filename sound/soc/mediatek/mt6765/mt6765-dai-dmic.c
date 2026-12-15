@@ -163,8 +163,11 @@ static int mt6765_dai_dmic_startup(struct snd_pcm_substream *substream,
 				   struct snd_soc_dai *dai)
 {
 	struct mtk_base_afe *afe = snd_soc_dai_get_drvdata(dai);
+	int ret;
 
-	mt6765_afe_enable_main_clk(afe);
+	ret = mt6765_afe_enable_main_clk(afe);
+	if (ret)
+		return ret;
 
 	mt6765_afe_enable_top_cg(afe, MT6765_TOP_CG_DMIC0_ADC);
 	mt6765_afe_enable_top_cg(afe, MT6765_TOP_CG_DMIC1_ADC);

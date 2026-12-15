@@ -23,6 +23,9 @@
  */
 static const char *aud_clks[MT6765_CLK_NUM] = {
 	[MT6765_CLK_TOP_AUD_SEL] = "top_audio_sel",
+	[MT6765_CLK_INFRA] = "aud_infra",
+	[MT6765_CLK_26M_BCLK] = "aud_26m_bclk",
+	[MT6765_CLK_INTBUS] = "top_audio_intbus_sel",
 	[MT6765_CLK_AUD_I2S0_M] = "aud_i2s1_bclk",
 	[MT6765_CLK_AUD_I2S1_M] = "aud_i2s2_bclk",
 	[MT6765_CLK_AUD_I2S2_M] = "aud_i2s3_bclk",
@@ -233,23 +236,35 @@ int mt6765_afe_disable_top_cg(struct mtk_base_afe *afe, unsigned int cg_type)
 
 int mt6765_afe_enable_main_clk(struct mtk_base_afe *afe)
 {
-	struct mt6765_afe_private *afe_priv = afe->platform_priv;
+	struct mt6765_afe_private *priv = afe->platform_priv;
+	static const int ids[] = { MT6765_CLK_INFRA, MT6765_CLK_26M_BCLK,
+				   MT6765_CLK_INTBUS, MT6765_CLK_TOP_AUD_SEL };
+	int i, ret;
 
-	clk_prepare_enable(afe_priv->clocks[MT6765_CLK_TOP_AUD_SEL]);
+	for (i = 0; i < ARRAY_SIZE(ids); i++) {
+		ret = clk_prepare_enable(priv->clocks[ids[i]]);
+		if (ret)
+			goto err;
+	}
 	mt6765_afe_enable_top_cg(afe, MT6765_TOP_CG_AFE);
 	mt6765_afe_enable_afe_on(afe);
-
 	return 0;
+err:
+	while (--i >= 0)
+		clk_disable_unprepare(priv->clocks[ids[i]]);
+	return ret;
 }
 
 int mt6765_afe_disable_main_clk(struct mtk_base_afe *afe)
 {
-	struct mt6765_afe_private *afe_priv = afe->platform_priv;
+	struct mt6765_afe_private *priv = afe->platform_priv;
 
 	mt6765_afe_disable_afe_on(afe);
 	mt6765_afe_disable_top_cg(afe, MT6765_TOP_CG_AFE);
-	mt6765_afe_disable_clk(afe, afe_priv->clocks[MT6765_CLK_TOP_AUD_SEL]);
-
+	clk_disable_unprepare(priv->clocks[MT6765_CLK_TOP_AUD_SEL]);
+	clk_disable_unprepare(priv->clocks[MT6765_CLK_INTBUS]);
+	clk_disable_unprepare(priv->clocks[MT6765_CLK_26M_BCLK]);
+	clk_disable_unprepare(priv->clocks[MT6765_CLK_INFRA]);
 	return 0;
 }
 

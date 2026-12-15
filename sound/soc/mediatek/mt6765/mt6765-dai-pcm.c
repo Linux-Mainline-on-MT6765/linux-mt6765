@@ -112,9 +112,7 @@ static int mt6765_dai_pcm1_startup(struct snd_pcm_substream *substream,
 	if (snd_soc_dai_active(dai))
 		return 0;
 
-	mt6765_afe_enable_main_clk(afe);
-
-	return 0;
+	return mt6765_afe_enable_main_clk(afe);
 }
 
 static void mt6765_dai_pcm1_shutdown(struct snd_pcm_substream *substream,
