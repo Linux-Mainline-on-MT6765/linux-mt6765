@@ -5,16 +5,20 @@
  */
 
 #include <linux/clk-provider.h>
+#include <linux/clk.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
+#include <linux/of_platform.h>
+#include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
 #include <linux/slab.h>
 #include <linux/mfd/syscon.h>
-#include <linux/platform_device.h>
 
 #include "clk-gate.h"
 #include "clk-mtk.h"
 #include "clk-mux.h"
 #include "clk-pll.h"
+#include "reset.h"
 
 #include <dt-bindings/clock/mt6765-clk.h>
 
@@ -25,16 +29,15 @@ static DEFINE_SPINLOCK(mt6765_clk_lock);
 
 /* Total 12 subsys */
 static void __iomem *cksys_base;
-static void __iomem *apmixed_base;
 
 /* CKSYS */
 #define CLK_SCP_CFG_0		(cksys_base + 0x200)
 #define CLK_SCP_CFG_1		(cksys_base + 0x204)
 
-/* CG */
-#define AP_PLL_CON3		(apmixed_base + 0x0C)
-#define PLLON_CON0		(apmixed_base + 0x44)
-#define PLLON_CON1		(apmixed_base + 0x48)
+/* APMIXEDSYS */
+#define AP_PLL_CON3		0x0c
+#define PLLON_CON0		0x44
+#define PLLON_CON1		0x48
 
 /* clk cfg update */
 #define CLK_CFG_0		0x40
@@ -74,8 +77,8 @@ static void __iomem *apmixed_base;
 
 static const struct mtk_fixed_clk fixed_clks[] = {
 	FIXED_CLK(CLK_TOP_F_FRTC, "f_frtc_ck", "clk32k", 32768),
-	FIXED_CLK(CLK_TOP_CLK26M, "clk_26m_ck", "clk26m", 26000000),
 	FIXED_CLK(CLK_TOP_DMPLL, "dmpll_ck", NULL, 466000000),
+	FIXED_CLK(CLK_TOP_ULPOSC1, "ulposc1_ck", NULL, 250000000),
 };
 
 static const struct mtk_fixed_factor top_divs[] = {
@@ -126,13 +129,12 @@ static const struct mtk_fixed_factor top_divs[] = {
 	FACTOR(CLK_TOP_APLL1_D2, "apll1_d2", "apll1_ck", 1, 2),
 	FACTOR(CLK_TOP_APLL1_D4, "apll1_d4", "apll1_ck", 1, 4),
 	FACTOR(CLK_TOP_APLL1_D8, "apll1_d8", "apll1_ck", 1, 8),
-	FACTOR(CLK_TOP_ULPOSC1, "ulposc1_ck", "ulposc1", 1, 1),
 	FACTOR(CLK_TOP_ULPOSC1_D2, "ulposc1_d2", "ulposc1_ck", 1, 2),
 	FACTOR(CLK_TOP_ULPOSC1_D4, "ulposc1_d4", "ulposc1_ck", 1, 4),
 	FACTOR(CLK_TOP_ULPOSC1_D8, "ulposc1_d8", "ulposc1_ck", 1, 8),
 	FACTOR(CLK_TOP_ULPOSC1_D16, "ulposc1_d16", "ulposc1_ck", 1, 16),
 	FACTOR(CLK_TOP_ULPOSC1_D32, "ulposc1_d32", "ulposc1_ck", 1, 32),
-	FACTOR(CLK_TOP_F_F26M, "f_f26m_ck", "clk_26m_ck", 1, 1),
+	FACTOR(CLK_TOP_F_F26M, "f_f26m_ck", "clk26m", 1, 1),
 	FACTOR(CLK_TOP_AXI, "axi_ck", "axi_sel", 1, 1),
 	FACTOR(CLK_TOP_MM, "mm_ck", "mm_sel", 1, 1),
 	FACTOR(CLK_TOP_SCP, "scp_ck", "scp_sel", 1, 1),
@@ -153,7 +155,11 @@ static const struct mtk_fixed_factor top_divs[] = {
 	FACTOR(CLK_TOP_AES_FDE, "aes_fde_ck", "aes_fde_sel", 1, 1),
 	FACTOR(CLK_TOP_F_BIST2FPC, "f_bist2fpc_ck", "univpll2_d2", 1, 1),
 	FACTOR(CLK_TOP_ARMPLL_DIVIDER_PLL0, "arm_div_pll0", "syspll_d2", 1, 1),
-	FACTOR(CLK_TOP_ARMPLL_DIVIDER_PLL1, "arm_div_pll1", "syspll_ck", 1, 1),
+	/*
+	 * CLK_TOP_SYSPLL shares ID 0 with CLK_TOP_CLK26M, so syspll_ck
+	 * never registers.
+	 */
+	FACTOR(CLK_TOP_ARMPLL_DIVIDER_PLL1, "arm_div_pll1", "mainpll", 1, 1),
 	FACTOR(CLK_TOP_ARMPLL_DIVIDER_PLL2, "arm_div_pll2", "univpll_d2", 1, 1),
 	FACTOR(CLK_TOP_DA_USB20_48M_DIV,
 	       "usb20_48m_div", "usb20_192m_d4", 1, 1),
@@ -431,18 +437,21 @@ static const struct mtk_mux top_muxes[] = {
 			disp_pwm_parents, CLK_CFG_4, CLK_CFG_4_SET,
 			CLK_CFG_4_CLR, 24, 2, 31, CLK_CFG_UPDATE, 19),
 	/* CLK_CFG_5 */
-	MUX_GATE_CLR_SET_UPD(CLK_TOP_SSPM_SEL, "sspm_sel", sspm_parents,
-			CLK_CFG_5, CLK_CFG_5_SET, CLK_CFG_5_CLR, 0, 2, 7,
-			CLK_CFG_UPDATE, 20),
-	MUX_GATE_CLR_SET_UPD(CLK_TOP_DXCC_SEL, "dxcc_sel", dxcc_parents,
-			CLK_CFG_5, CLK_CFG_5_SET, CLK_CFG_5_CLR, 8, 2, 15,
-			CLK_CFG_UPDATE, 21),
+	MUX_GATE_CLR_SET_UPD_FLAGS(CLK_TOP_SSPM_SEL, "sspm_sel", sspm_parents,
+				   CLK_CFG_5, CLK_CFG_5_SET, CLK_CFG_5_CLR, 0, 2, 7,
+				   CLK_CFG_UPDATE, 20,
+				   CLK_IS_CRITICAL | CLK_SET_RATE_PARENT),
+	MUX_GATE_CLR_SET_UPD_FLAGS(CLK_TOP_DXCC_SEL, "dxcc_sel", dxcc_parents,
+				   CLK_CFG_5, CLK_CFG_5_SET, CLK_CFG_5_CLR, 8, 2, 15,
+				   CLK_CFG_UPDATE, 21,
+				   CLK_IS_CRITICAL | CLK_SET_RATE_PARENT),
 	MUX_GATE_CLR_SET_UPD(CLK_TOP_USB_TOP_SEL, "usb_top_sel",
 			usb_top_parents, CLK_CFG_5, CLK_CFG_5_SET,
 			CLK_CFG_5_CLR, 16, 1, 23, CLK_CFG_UPDATE, 22),
-	MUX_GATE_CLR_SET_UPD(CLK_TOP_SPM_SEL, "spm_sel", spm_parents, CLK_CFG_5,
-			CLK_CFG_5_SET, CLK_CFG_5_CLR, 24, 1, 31,
-			CLK_CFG_UPDATE, 23),
+	MUX_GATE_CLR_SET_UPD_FLAGS(CLK_TOP_SPM_SEL, "spm_sel", spm_parents,
+				   CLK_CFG_5, CLK_CFG_5_SET, CLK_CFG_5_CLR, 24, 1, 31,
+				   CLK_CFG_UPDATE, 23,
+				   CLK_IS_CRITICAL | CLK_SET_RATE_PARENT),
 	/* CLK_CFG_6 */
 	MUX_GATE_CLR_SET_UPD(CLK_TOP_I2C_SEL, "i2c_sel", i2c_parents, CLK_CFG_6,
 			CLK_CFG_6_SET, CLK_CFG_6_CLR, 0, 3, 7, CLK_CFG_UPDATE,
@@ -634,15 +643,20 @@ static const struct mtk_gate_regs apmixed_cg_regs = {
 	.sta_ofs = 0x14,
 };
 
-#define GATE_APMIXED(_id, _name, _parent, _shift)			\
-	GATE_MTK(_id, _name, _parent, &apmixed_cg_regs, _shift, &mtk_clk_gate_ops_no_setclr_inv)
+#define GATE_APMIXED_FLAGS(_id, _name, _parent, _shift, _flags)		\
+	GATE_MTK_FLAGS(_id, _name, _parent, &apmixed_cg_regs, _shift,	\
+		       &mtk_clk_gate_ops_no_setclr_inv, _flags)
 
+#define GATE_APMIXED(_id, _name, _parent, _shift)			\
+	GATE_APMIXED_FLAGS(_id, _name, _parent, _shift, 0)
+
+/* APMIXED APPLL26M is the top-level 26 MHz gate of all AP PLLs. */
 static const struct mtk_gate apmixed_clks[] = {
 	/* AUDIO0 */
 	GATE_APMIXED(CLK_APMIXED_SSUSB26M, "apmixed_ssusb26m", "f_f26m_ck",
 		     4),
-	GATE_APMIXED(CLK_APMIXED_APPLL26M, "apmixed_appll26m", "f_f26m_ck",
-		     5),
+	GATE_APMIXED_FLAGS(CLK_APMIXED_APPLL26M, "apmixed_appll26m",
+			   "f_f26m_ck", 5, CLK_IS_CRITICAL),
 	GATE_APMIXED(CLK_APMIXED_MIPIC0_26M, "apmixed_mipic026m", "f_f26m_ck",
 		     6),
 	GATE_APMIXED(CLK_APMIXED_MDPLLGP26M, "apmixed_mdpll26m", "f_f26m_ck",
@@ -653,12 +667,59 @@ static const struct mtk_gate apmixed_clks[] = {
 		     9),
 	GATE_APMIXED(CLK_APMIXED_MIPIC1_26M, "apmixed_mipic126m", "f_f26m_ck",
 		     11),
-	GATE_APMIXED(CLK_APMIXED_MEMPLL26M, "apmixed_mempll26m", "f_f26m_ck",
-		     13),
+	GATE_APMIXED_FLAGS(CLK_APMIXED_MEMPLL26M, "apmixed_mempll26m",
+			   "f_f26m_ck", 13, CLK_IS_CRITICAL),
 	GATE_APMIXED(CLK_APMIXED_CLKSQ_LVPLL_26M, "apmixed_lvpll26m",
 		     "f_f26m_ck", 14),
 	GATE_APMIXED(CLK_APMIXED_MIPID0_26M, "apmixed_mipid026m", "f_f26m_ck",
 		     16),
+};
+
+static const struct mtk_gate_regs audio0_cg_regs = {
+	.set_ofs = 0x0,
+	.clr_ofs = 0x0,
+	.sta_ofs = 0x0,
+};
+
+static const struct mtk_gate_regs audio1_cg_regs = {
+	.set_ofs = 0x4,
+	.clr_ofs = 0x4,
+	.sta_ofs = 0x4,
+};
+
+#define GATE_AUDIO0(_id, _name, _parent, _shift) {	\
+		.id = _id,				\
+		.name = _name,				\
+		.parent_name = _parent,			\
+		.regs = &audio0_cg_regs,		\
+		.shift = _shift,			\
+		.ops = &mtk_clk_gate_ops_no_setclr,	\
+	}
+
+#define GATE_AUDIO1(_id, _name, _parent, _shift) {	\
+		.id = _id,				\
+		.name = _name,				\
+		.parent_name = _parent,			\
+		.regs = &audio1_cg_regs,		\
+		.shift = _shift,			\
+		.ops = &mtk_clk_gate_ops_no_setclr,	\
+	}
+
+static const struct mtk_gate audio_clks[] = {
+	/* AUDIO0 */
+	GATE_AUDIO0(CLK_AUDIO_AFE, "aud_afe", "audio_ck", 2),
+	GATE_AUDIO0(CLK_AUDIO_22M, "aud_22m", "aud_engen1_ck", 8),
+	GATE_AUDIO0(CLK_AUDIO_APLL_TUNER, "aud_apll_tuner",
+		    "aud_engen1_ck", 19),
+	GATE_AUDIO0(CLK_AUDIO_ADC, "aud_adc", "audio_ck", 24),
+	GATE_AUDIO0(CLK_AUDIO_DAC, "aud_dac", "audio_ck", 25),
+	GATE_AUDIO0(CLK_AUDIO_DAC_PREDIS, "aud_dac_predis", "audio_ck", 26),
+	GATE_AUDIO0(CLK_AUDIO_TML, "aud_tml", "audio_ck", 27),
+	/* AUDIO1 */
+	GATE_AUDIO1(CLK_AUDIO_I2S1_BCLK, "aud_i2s1_bclk", "audio_ck", 4),
+	GATE_AUDIO1(CLK_AUDIO_I2S2_BCLK, "aud_i2s2_bclk", "audio_ck", 5),
+	GATE_AUDIO1(CLK_AUDIO_I2S3_BCLK, "aud_i2s3_bclk", "audio_ck", 6),
+	GATE_AUDIO1(CLK_AUDIO_I2S4_BCLK, "aud_i2s4_bclk", "audio_ck", 7),
 };
 
 #define MT6765_PLL_FMAX		(3800UL * MHZ)
@@ -725,6 +786,36 @@ static const struct mtk_pll_data plls[] = {
 	    PLL_AO, 22, 8, 0x02A4, 24, 0, 0, 0, 0x02A4, 0),
 };
 
+/*
+ * Hand the ARM, CCI, main and M PLLs over to hardware (SPM) control, and
+ * TDCLKSQ/CLKSQ1 too. In hardware mode the PLL of a CPU cluster follows the
+ * power state of that cluster. The bootloader leaves ARMPLL_L, the PLL of the
+ * second cluster, in software mode, so CPUs 4-7 get powered on without a clock
+ * and never start. This has to be done before the secondary CPUs are brought
+ * up, so it cannot wait for the platform driver.
+ */
+static void mt6765_apmixed_pll_handoff(void __iomem *base)
+{
+	writel(readl(base + AP_PLL_CON3) & 0xFFFFFFE1, base + AP_PLL_CON3);
+	writel(readl(base + PLLON_CON0) & 0x01041041, base + PLLON_CON0);
+	writel(readl(base + PLLON_CON1) & 0x01041041, base + PLLON_CON1);
+}
+
+static void __init mt6765_apmixed_early_init(struct device_node *node)
+{
+	void __iomem *base;
+
+	base = of_iomap(node, 0);
+	if (!base)
+		return;
+
+	mt6765_apmixed_pll_handoff(base);
+	iounmap(base);
+}
+
+CLK_OF_DECLARE_DRIVER(mt6765_apmixed, "mediatek,mt6765-apmixedsys",
+		      mt6765_apmixed_early_init);
+
 static int clk_mt6765_apmixed_probe(struct platform_device *pdev)
 {
 	struct clk_hw_onecell_data *clk_data;
@@ -750,11 +841,7 @@ static int clk_mt6765_apmixed_probe(struct platform_device *pdev)
 		pr_err("%s(): could not register clock provider: %d\n",
 		       __func__, r);
 
-	apmixed_base = base;
-	/* MPLL, CCIPLL, MAINPLL set HW mode, TDCLKSQ, CLKSQ1 */
-	writel(readl(AP_PLL_CON3) & 0xFFFFFFE1, AP_PLL_CON3);
-	writel(readl(PLLON_CON0) & 0x01041041, PLLON_CON0);
-	writel(readl(PLLON_CON1) & 0x01041041, PLLON_CON1);
+	mt6765_apmixed_pll_handoff(base);
 
 	return r;
 }
@@ -799,6 +886,17 @@ static int clk_mt6765_top_probe(struct platform_device *pdev)
 	return r;
 }
 
+static u16 infra_rst_ofs[] = {
+	INFRA_RST2_SET_OFFSET,
+	INFRA_RST0_SET_OFFSET,
+};
+
+static const struct mtk_clk_rst_desc clk_rst_desc = {
+	.version = MTK_RST_SET_CLR,
+	.rst_bank_ofs = infra_rst_ofs,
+	.rst_bank_nr = ARRAY_SIZE(infra_rst_ofs),
+};
+
 static int clk_mt6765_ifr_probe(struct platform_device *pdev)
 {
 	struct clk_hw_onecell_data *clk_data;
@@ -809,6 +907,10 @@ static int clk_mt6765_ifr_probe(struct platform_device *pdev)
 	base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(base))
 		return PTR_ERR(base);
+
+	r = mtk_register_reset_controller_with_dev(&pdev->dev, &clk_rst_desc);
+	if (r)
+		return r;
 
 	clk_data = mtk_alloc_clk_data(CLK_IFR_NR_CLK);
 	if (!clk_data)
@@ -825,6 +927,154 @@ static int clk_mt6765_ifr_probe(struct platform_device *pdev)
 	return r;
 }
 
+/*
+ * The audio gate bank is only accessible while infracfg gates its bus clock
+ * and topckgen gates the audio interconnect clock. The CCF may invoke these
+ * callbacks with the prepare lock held, so they must not call
+ * clk_prepare()/clk_unprepare(); both clocks are prepared once for the
+ * lifetime of the device.
+ */
+struct mt6765_audio_clks {
+	struct clk *bus;
+	struct clk *intbus;
+};
+
+static int clk_mt6765_audio_runtime_resume(struct device *dev)
+{
+	struct mt6765_audio_clks *clks = dev_get_drvdata(dev);
+	int ret;
+
+	if (!clks)
+		return 0;
+
+	if (clks->intbus) {
+		ret = clk_enable(clks->intbus);
+		if (ret)
+			return ret;
+	}
+
+	if (clks->bus) {
+		ret = clk_enable(clks->bus);
+		if (ret) {
+			if (clks->intbus)
+				clk_disable(clks->intbus);
+			return ret;
+		}
+	}
+
+	return 0;
+}
+
+static int clk_mt6765_audio_runtime_suspend(struct device *dev)
+{
+	struct mt6765_audio_clks *clks = dev_get_drvdata(dev);
+
+	if (!clks)
+		return 0;
+
+	if (clks->bus)
+		clk_disable(clks->bus);
+	if (clks->intbus)
+		clk_disable(clks->intbus);
+
+	return 0;
+}
+
+static void clk_mt6765_audio_pm_disable(void *data)
+{
+	struct device *dev = data;
+
+	pm_runtime_disable(dev);
+	if (!pm_runtime_status_suspended(dev))
+		clk_mt6765_audio_runtime_suspend(dev);
+}
+
+static int clk_mt6765_audio_probe(struct platform_device *pdev)
+{
+	struct clk_hw_onecell_data *clk_data;
+	struct device_node *node = pdev->dev.of_node;
+	struct device *dev = &pdev->dev;
+	struct mt6765_audio_clks *clks;
+	int r;
+
+	clks = devm_kzalloc(dev, sizeof(*clks), GFP_KERNEL);
+	if (!clks)
+		return -ENOMEM;
+
+	/*
+	 * With runtime PM both clocks are kept prepared for the device
+	 * lifetime and the PM callbacks toggle only their enable state.
+	 * Without runtime PM the callbacks never run, so keep them enabled.
+	 */
+	if (IS_ENABLED(CONFIG_PM)) {
+		clks->bus = devm_clk_get_optional_prepared(dev, "bus");
+		clks->intbus = devm_clk_get_optional_prepared(dev, "intbus");
+	} else {
+		clks->bus = devm_clk_get_optional_enabled(dev, "bus");
+		clks->intbus = devm_clk_get_optional_enabled(dev, "intbus");
+	}
+	if (IS_ERR(clks->bus))
+		return dev_err_probe(dev, PTR_ERR(clks->bus),
+				     "failed to get bus clock\n");
+	if (IS_ERR(clks->intbus))
+		return dev_err_probe(dev, PTR_ERR(clks->intbus),
+				     "failed to get intbus clock\n");
+
+	clk_data = mtk_alloc_clk_data(CLK_AUDIO_NR_CLK);
+	if (!clk_data)
+		return -ENOMEM;
+
+	if (IS_ENABLED(CONFIG_PM) && (clks->bus || clks->intbus)) {
+		dev_set_drvdata(dev, clks);
+
+		pm_runtime_set_suspended(dev);
+		pm_runtime_enable(dev);
+		r = devm_add_action_or_reset(dev, clk_mt6765_audio_pm_disable,
+					     dev);
+		if (r)
+			goto free_clk_data;
+
+		/* Keep the bus clock on until the gate bank is registered. */
+		r = pm_runtime_resume_and_get(dev);
+		if (r)
+			goto free_clk_data;
+	}
+
+	r = mtk_clk_register_gates(dev, node, audio_clks,
+				   ARRAY_SIZE(audio_clks), clk_data);
+	if (r)
+		goto put_pm;
+
+	r = of_clk_add_hw_provider(node, of_clk_hw_onecell_get, clk_data);
+	if (r) {
+		pr_err("%s(): could not register clock provider: %d\n",
+		       __func__, r);
+		goto unregister_gates;
+	}
+
+	if (IS_ENABLED(CONFIG_PM) && (clks->bus || clks->intbus))
+		pm_runtime_put_sync(dev);
+
+	r = devm_of_platform_populate(dev);
+	if (r) {
+		of_clk_del_provider(node);
+		mtk_clk_unregister_gates(audio_clks, ARRAY_SIZE(audio_clks),
+					 clk_data);
+		goto free_clk_data;
+	}
+
+	return 0;
+
+unregister_gates:
+	mtk_clk_unregister_gates(audio_clks, ARRAY_SIZE(audio_clks), clk_data);
+put_pm:
+	if (IS_ENABLED(CONFIG_PM) && (clks->bus || clks->intbus))
+		pm_runtime_put_sync(dev);
+free_clk_data:
+	mtk_free_clk_data(clk_data);
+	return r;
+}
+
 static const struct of_device_id of_match_clk_mt6765[] = {
 	{
 		.compatible = "mediatek,mt6765-apmixedsys",
@@ -835,6 +1085,9 @@ static const struct of_device_id of_match_clk_mt6765[] = {
 	}, {
 		.compatible = "mediatek,mt6765-infracfg",
 		.data = clk_mt6765_ifr_probe,
+	}, {
+		.compatible = "mediatek,mt6765-audio",
+		.data = clk_mt6765_audio_probe,
 	}, {
 		/* sentinel */
 	}
@@ -859,11 +1112,17 @@ static int clk_mt6765_probe(struct platform_device *pdev)
 	return r;
 }
 
+static const struct dev_pm_ops clk_mt6765_pm_ops = {
+	RUNTIME_PM_OPS(clk_mt6765_audio_runtime_suspend,
+		       clk_mt6765_audio_runtime_resume, NULL)
+};
+
 static struct platform_driver clk_mt6765_drv = {
 	.probe = clk_mt6765_probe,
 	.driver = {
 		.name = "clk-mt6765",
 		.of_match_table = of_match_clk_mt6765,
+		.pm = pm_ptr(&clk_mt6765_pm_ops),
 	},
 };
 
