@@ -50,6 +50,7 @@ enum {
 	MT6765_AFE_IO_TDM_ASRC,
 	MT6765_AFE_IO_HW_GAIN1,
 	MT6765_AFE_IO_HW_GAIN2,
+	MT6765_AFE_IO_CONNSYS_I2S,
 	MT6765_AFE_BACKEND_END,
 	MT6765_AFE_BACKEND_NUM = (MT6765_AFE_BACKEND_END -
 				  MT6765_AFE_BACKEND_BASE),
@@ -101,6 +102,9 @@ enum {
 
 enum {
 	MT6765_CLK_TOP_AUD_SEL,
+	MT6765_CLK_INFRA,
+	MT6765_CLK_26M_BCLK,
+	MT6765_CLK_INTBUS,
 	MT6765_CLK_AUD_I2S0_M,
 	MT6765_CLK_AUD_I2S1_M,
 	MT6765_CLK_AUD_I2S2_M,
@@ -329,6 +333,12 @@ struct mt6765_gasrc_data {
 	bool iir_on;
 };
 
+enum mt6765_asrc_owner {
+	MT6765_ASRC_NONE,
+	MT6765_ASRC_I2S,
+	MT6765_ASRC_CONNSYS,
+};
+
 struct mt6765_afe_private {
 	struct clk *clocks[MT6765_CLK_NUM];
 	struct regmap *topckgen;
@@ -343,6 +353,9 @@ struct mt6765_afe_private {
 	unsigned int afe_sram_size;
 	/* locks */
 	spinlock_t afe_ctrl_lock;
+	struct mutex asrc_lock;
+	enum mt6765_asrc_owner asrc_owner;
+	struct snd_pcm_substream *asrc_substream;
 	struct mutex afe_clk_mutex;	/* Protect & sync APLL TUNER registers access*/
 #ifdef CONFIG_DEBUG_FS
 	struct dentry *debugfs_dentry[MT6765_AFE_DEBUGFS_NUM];
@@ -424,6 +437,37 @@ static inline u32 AutoRstThLo(unsigned int fs)
 bool mt6765_afe_rate_supported(unsigned int rate, unsigned int id);
 bool mt6765_afe_channel_supported(unsigned int channel, unsigned int id);
 
+static inline int mt6765_asrc_claim(struct mt6765_afe_private *priv,
+				    enum mt6765_asrc_owner owner,
+				    struct snd_pcm_substream *substream)
+{
+	int ret = 0;
+
+	mutex_lock(&priv->asrc_lock);
+	if (priv->asrc_owner != MT6765_ASRC_NONE &&
+	    (priv->asrc_owner != owner || priv->asrc_substream != substream))
+		ret = -EBUSY;
+	else {
+		priv->asrc_owner = owner;
+		priv->asrc_substream = substream;
+	}
+	mutex_unlock(&priv->asrc_lock);
+	return ret;
+}
+
+static inline void mt6765_asrc_release(struct mt6765_afe_private *priv,
+				       enum mt6765_asrc_owner owner,
+				       struct snd_pcm_substream *substream)
+{
+	mutex_lock(&priv->asrc_lock);
+	if (priv->asrc_owner == owner && priv->asrc_substream == substream) {
+		priv->asrc_owner = MT6765_ASRC_NONE;
+		priv->asrc_substream = NULL;
+	}
+	mutex_unlock(&priv->asrc_lock);
+}
+
+int mt6765_dai_connsys_register(struct mtk_base_afe *afe);
 int mt6765_dai_i2s_register(struct mtk_base_afe *afe);
 int mt6765_dai_set_priv(struct mtk_base_afe *afe,
 			int id,
