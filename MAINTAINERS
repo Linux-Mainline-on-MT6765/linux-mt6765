@@ -3244,6 +3244,7 @@ F:	arch/arm/boot/dts/mediatek/
 F:	arch/arm/mach-mediatek/
 F:	arch/arm64/boot/dts/mediatek/
 F:	drivers/soc/mediatek/
+F:	include/linux/soc/mediatek/
 N:	mtk
 N:	mt[2678]
 K:	mediatek

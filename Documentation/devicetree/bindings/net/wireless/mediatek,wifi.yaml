@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/net/wireless/mediatek,wifi.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek CONNSYS AXI/PDMA WLAN host interface
+
+maintainers:
+  - Matthias Brugger <matthias.bgg@gmail.com>
+
+description:
+  The integrated MediaTek CONNSYS WLAN exposes a register/PDMA window and a
+  single in-band interrupt to the application processor.  Firmware is
+  downloaded through the companion WMT/STP transport.
+
+properties:
+  compatible:
+    const: mediatek,wifi
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  memory-region:
+    maxItems: 1
+    description: Shared DMA pool used by the WLAN PDMA rings.
+
+required:
+  - compatible
+  - reg
+  - interrupts
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    wifi@18000000 {
+        compatible = "mediatek,wifi";
+        reg = <0x18000000 0x100000>;
+        interrupts = <GIC_SPI 268 IRQ_TYPE_LEVEL_LOW>;
+    };
