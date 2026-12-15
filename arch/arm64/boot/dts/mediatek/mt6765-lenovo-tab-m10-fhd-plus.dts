@@ -17,7 +17,7 @@
 
 / {
 	model = "Lenovo Tab M10 FHD Plus (TB-X606F)";
-	compatible = "lenovo,tb-x606f", "lenovo,tab-m10-fhd-plus", "mediatek,mt6765";
+	compatible = "lenovo,tab-m10-fhd-plus", "mediatek,mt6765";
 	cci: cci {
 		compatible = "mediatek,mt6765-cci";
 		operating-points-v2 = <&cci_opp>;
