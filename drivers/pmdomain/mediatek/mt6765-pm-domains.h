@@ -150,6 +150,12 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6765[] = {
 		.pwr_sta2nd_offs = 0x184,
 		.sram_pdn_bits = GENMASK(8, 8),
 		.sram_pdn_ack_bits = 0,
+		/*
+		 * Wi-Fi-only boards have no active VMODEM/MD1 rail, and LTE
+		 * boards leave MD1 under bootloader control until a modem
+		 * driver explicitly manages it.
+		 */
+		.caps = MTK_SCPD_KEEP_DEFAULT_OFF,
 	},
 	[MT6765_POWER_DOMAIN_DPY] = {
 		.name = "dpy",
@@ -159,6 +165,8 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6765[] = {
 		.pwr_sta2nd_offs = 0x184,
 		.sram_pdn_bits = GENMASK(11, 8),
 		.sram_pdn_ack_bits = GENMASK(15, 12),
+		/* DDR PHY is always active while the AP is running. */
+		.caps = MTK_SCPD_ALWAYS_ON,
 	},
 	[MT6765_POWER_DOMAIN_IFR] = {
 		.name = "ifr",
@@ -168,6 +176,8 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6765[] = {
 		.pwr_sta2nd_offs = 0x184,
 		.sram_pdn_bits = GENMASK(8, 8),
 		.sram_pdn_ack_bits = GENMASK(12, 12),
+		/* INFRACFG bus is always active while the AP is running. */
+		.caps = MTK_SCPD_ALWAYS_ON,
 	},
 };
 

@@ -458,6 +458,9 @@
 					#size-cells = <0>;
 					#power-domain-cells = <1>;
 
+					clocks = <&topckgen CLK_TOP_MFG_SEL>;
+					clock-names = "mfg";
+
 					power-domain@MT6765_POWER_DOMAIN_MFG {
 						reg = <MT6765_POWER_DOMAIN_MFG>;
 						mediatek,infracfg = <&infracfg>;
@@ -1261,7 +1264,7 @@
 
 			clocks = <&mmsys CLK_MM_SMI_IMG>,
 				 <&imgsys CLK_IMG_LARB2>;
-			clock-names = "apb", "smi", "gals";
+			clock-names = "apb", "smi";
 
 			power-domains = <&spm MT6765_POWER_DOMAIN_ISP>;
 
