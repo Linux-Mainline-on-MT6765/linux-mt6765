@@ -200,6 +200,18 @@ config DRM_PANEL_FOCALTECH_OTA7290B
 	  to enable support for this panel. To compile this driver as a module,
 	  choose M here.
 
+config DRM_PANEL_HELITAI
+	tristate "BOE Helitai 720x1600 MIPI-DSI LCD panel (FT8006S/NT36525B)"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	help
+	  Say Y if you want to enable support for the BOE "helitai" 4-lane
+	  720x1600 video mode panel family found in MediaTek MT6765 based
+	  phones such as the Redmi 9A/9C.  Both the FocalTech FT8006S and the
+	  Novatek NT36525B variants are supported and told apart by reading
+	  the panel ID once the DSI link is up.
+
 config DRM_PANEL_DSI_CM
 	tristate "Generic DSI command mode panels"
 	depends on OF
