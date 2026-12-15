@@ -710,7 +710,7 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 
 &cpu0 {
 	clock-frequency = <2301000000>;
-	clocks = <&mcucfg CLK_MCU_L_SEL>, <&clk26m>;
+	clocks = <&mcucfg CLK_MCU_MP0_SEL>, <&clk26m>;
 	clock-names = "cpu", "intermediate";
 	operating-points-v2 = <&cluster0_opp>;
 	proc-supply = <&mt6357_vproc_reg>;
@@ -719,7 +719,7 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 
 &cpu1 {
 	clock-frequency = <2301000000>;
-	clocks = <&mcucfg CLK_MCU_L_SEL>, <&clk26m>;
+	clocks = <&mcucfg CLK_MCU_MP0_SEL>, <&clk26m>;
 	clock-names = "cpu", "intermediate";
 	operating-points-v2 = <&cluster0_opp>;
 	proc-supply = <&mt6357_vproc_reg>;
@@ -728,7 +728,7 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 
 &cpu2 {
 	clock-frequency = <2301000000>;
-	clocks = <&mcucfg CLK_MCU_L_SEL>, <&clk26m>;
+	clocks = <&mcucfg CLK_MCU_MP0_SEL>, <&clk26m>;
 	clock-names = "cpu", "intermediate";
 	operating-points-v2 = <&cluster0_opp>;
 	proc-supply = <&mt6357_vproc_reg>;
@@ -737,7 +737,7 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 
 &cpu3 {
 	clock-frequency = <2301000000>;
-	clocks = <&mcucfg CLK_MCU_L_SEL>, <&clk26m>;
+	clocks = <&mcucfg CLK_MCU_MP0_SEL>, <&clk26m>;
 	clock-names = "cpu", "intermediate";
 	operating-points-v2 = <&cluster0_opp>;
 	proc-supply = <&mt6357_vproc_reg>;
@@ -746,7 +746,7 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 
 &cpu4 {
 	clock-frequency = <1800000000>;
-	clocks = <&mcucfg CLK_MCU_LL_SEL>, <&clk26m>;
+	clocks = <&mcucfg CLK_MCU_MP1_SEL>, <&clk26m>;
 	clock-names = "cpu", "intermediate";
 	operating-points-v2 = <&cluster1_opp>;
 	proc-supply = <&mt6357_vproc_reg>;
@@ -755,7 +755,7 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 
 &cpu5 {
 	clock-frequency = <1800000000>;
-	clocks = <&mcucfg CLK_MCU_LL_SEL>, <&clk26m>;
+	clocks = <&mcucfg CLK_MCU_MP1_SEL>, <&clk26m>;
 	clock-names = "cpu", "intermediate";
 	operating-points-v2 = <&cluster1_opp>;
 	proc-supply = <&mt6357_vproc_reg>;
@@ -764,7 +764,7 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 
 &cpu6 {
 	clock-frequency = <1800000000>;
-	clocks = <&mcucfg CLK_MCU_LL_SEL>, <&clk26m>;
+	clocks = <&mcucfg CLK_MCU_MP1_SEL>, <&clk26m>;
 	clock-names = "cpu", "intermediate";
 	operating-points-v2 = <&cluster1_opp>;
 	proc-supply = <&mt6357_vproc_reg>;
@@ -773,7 +773,7 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 
 &cpu7 {
 	clock-frequency = <1800000000>;
-	clocks = <&mcucfg CLK_MCU_LL_SEL>, <&clk26m>;
+	clocks = <&mcucfg CLK_MCU_MP1_SEL>, <&clk26m>;
 	clock-names = "cpu", "intermediate";
 	operating-points-v2 = <&cluster1_opp>;
 	proc-supply = <&mt6357_vproc_reg>;
