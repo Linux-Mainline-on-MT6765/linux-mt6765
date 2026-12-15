@@ -1106,6 +1106,81 @@ static const struct hx83102_panel_desc waveshare_12_3_inch_a_desc = {
 	.init = waveshare_12_3_a_init,
 };
 
+/* Realme hx83102d_hlt_psc_hdp_dsi_vdo_lcm init_setting_vdo. */
+static int rmx2180_init(struct hx83102 *ctx)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+	static const struct {
+		u8 len;
+		u8 data[47]; /* Command followed by up to 46 parameter bytes. */
+	} seq[] = {
+		{ 4, { 0xb9, 0x83, 0x10, 0x2d } },
+		{ 12, { 0xb1, 0x22, 0x44, 0x31, 0x31, 0x22, 0x34, 0x2f, 0x57, 0x0d, 0x0d, 0x0d } },
+		{ 15, { 0xb2, 0, 0, 6, 0x40, 0, 8, 0xbe, 0x37, 0, 0, 0, 1, 0x85, 0xe0 } },
+		{ 15, { 0xb4, 0x58, 0x4f, 0x58, 0x4f, 0x58, 0x52, 0x58, 0x4f, 5, 0xff, 3, 3, 0, 0xff } },
+		{ 2, { 0xcc, 2 } },
+		{ 26, { 0xd3, 0, 0, 1, 1, 0, 8, 0, 0x47, 0, 0x43, 0x33, 0x0b, 0x0b,
+			0, 0, 0x32, 0x10, 7, 0, 7, 0x54, 0x15, 0xa8, 5, 0xa8 } },
+		{ 45, { 0xd5, 0x18, 0x18, 0x18, 0x18, 0x3a, 0x3a, 0x18, 0x18, 0x20, 0x21,
+			0x22, 0x23, 0x19, 0x19, 0x19, 0x19, 4, 5, 6, 7, 0, 1, 2, 3, [25 ... 44] = 0x18 } },
+		{ 45, { 0xd6, 0x18, 0x18, 0x19, 0x19, 0x3a, 0x3a, 0x18, 0x18, 0x23, 0x22,
+			0x21, 0x20, 0x18, 0x18, 0x19, 0x19, 3, 2, 1, 0, 7, 6, 5, 4, [25 ... 44] = 0x18 } },
+		{ 3, { 0xe7, 0xff, 0x0f } },
+		{ 2, { 0xbd, 1 } }, { 2, { 0xe7, 1 } }, { 2, { 0xbd, 0 } },
+		{ 37, { 0xd8 } }, { 2, { 0xbd, 1 } }, { 37, { 0xd8 } },
+		{ 2, { 0xbd, 2 } }, { 13, { 0xd8 } },
+		{ 2, { 0xbd, 3 } }, { 25, { 0xd8 } }, { 2, { 0xbd, 0 } },
+		{ 47, { 0xe0, 0, 2, 7, 0x0c, 0x10, 0x15, 0x2a, 0x31, 0x3b, 0x3a, 0x5a,
+			0x66, 0x72, 0x89, 0x8d, 0x9d, 0xa9, 0xc1, 0xc4, 0x62, 0x6b, 0x77, 0x7f,
+			0, 2, 7, 0x0c, 0x10, 0x15, 0x2a, 0x31, 0x3b, 0x3a, 0x5a, 0x66, 0x72,
+			0x89, 0x8d, 0x9d, 0xa9, 0xc1, 0xc4, 0x62, 0x6b, 0x77, 0x7f } },
+		{ 20, { 0xba, 0x71, 0x23, 0xa8, 0x93, 0xb2, 0xc0, 0xc0, 1, 0x10, 0, 0, 0,
+			0x0d, 0x3d, 0x82, 0x77, 4, 1, 0 } },
+		{ 8, { 0xbf, 0xfc, 0, 4, 0x9e, 0xf6, 0, 0x51 } },
+		{ 6, { 0xcb, 0, 0x13, 0, 2, 0x58 } },
+		{ 7, { 0xc0, 0x32, 0x32, 0, 0, 0x19, 0x21 } },
+		{ 2, { 0xbd, 1 } }, { 2, { 0xcb, 1 } }, { 2, { 0xbd, 2 } },
+		{ 9, { 0xb4, 0x42, 0, 0x33, 0, 0x33, 0x88, 0xb3, 0 } },
+		{ 4, { 0xb1, 0x7f, 3, 0xf5 } }, { 2, { 0xbd, 0 } }, { 2, { 0xc1, 0 } },
+	};
+	unsigned int i;
+
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x51, 0, 0);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x53, 0x2c);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbd, 0);
+	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 120);
+	for (i = 0; i < ARRAY_SIZE(seq); i++)
+		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, seq[i].data, seq[i].len);
+	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 20);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x35, 0);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xc9, 0x44, 8, 0x54, 1);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xe9, 0xd0);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xe4, 0x0f, 0x1e, 0x50, 0x50, 0, 0, 5, 1, 0x14);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xe9, 0x3f);
+	return dsi_ctx.accum_err;
+}
+
+static const struct drm_display_mode rmx2180_mode = {
+	.clock = 86365, /* 784 * 1836 * 60 Hz */
+	.hdisplay = 720,
+	.hsync_start = 720 + 18,
+	.hsync_end = 720 + 18 + 16,
+	.htotal = 720 + 18 + 16 + 30,
+	.vdisplay = 1600,
+	.vsync_start = 1600 + 218,
+	.vsync_end = 1600 + 218 + 2,
+	.vtotal = 1600 + 218 + 2 + 16,
+};
+
+static const struct hx83102_panel_desc rmx2180_desc = {
+	.modes = &rmx2180_mode,
+	.size = { .width_mm = 68, .height_mm = 151 },
+	.has_backlight = true,
+	.init = rmx2180_init,
+};
+
 static int hx83102_enable(struct drm_panel *panel)
 {
 	msleep(130);
@@ -1121,6 +1196,8 @@ static int hx83102_disable(struct drm_panel *panel)
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+	if (ctx->desc == &rmx2180_desc)
+		mipi_dsi_msleep(&dsi_ctx, 20);
 	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
 
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
@@ -1137,6 +1214,8 @@ static int hx83102_unprepare(struct drm_panel *panel)
 	gpiod_set_value_cansleep(ctx->enable_gpio, 0);
 	usleep_range(1000, 2000);
 	regulator_disable(ctx->avee);
+	if (ctx->desc == &rmx2180_desc)
+		usleep_range(2000, 2500);
 	regulator_disable(ctx->avdd);
 	usleep_range(5000, 7000);
 	regulator_disable(ctx->pp1800);
@@ -1162,30 +1241,35 @@ static int hx83102_prepare(struct drm_panel *panel)
 	dsi_ctx.accum_err = regulator_enable(ctx->avdd);
 	if (dsi_ctx.accum_err)
 		goto poweroff1v8;
+	if (ctx->desc == &rmx2180_desc)
+		usleep_range(3000, 4000);
 	dsi_ctx.accum_err = regulator_enable(ctx->avee);
 	if (dsi_ctx.accum_err)
 		goto poweroffavdd;
 
 	usleep_range(10000, 11000);
 
-	mipi_dsi_dcs_nop_multi(&dsi_ctx);
-	if (dsi_ctx.accum_err)
-		goto poweroff;
-
-	usleep_range(1000, 2000);
-
-	gpiod_set_value_cansleep(ctx->enable_gpio, 1);
-	usleep_range(1000, 2000);
-	gpiod_set_value_cansleep(ctx->enable_gpio, 0);
-	usleep_range(1000, 2000);
+	if (ctx->desc != &rmx2180_desc) {
+		mipi_dsi_dcs_nop_multi(&dsi_ctx);
+		if (dsi_ctx.accum_err)
+			goto poweroff;
+		usleep_range(1000, 2000);
+		gpiod_set_value_cansleep(ctx->enable_gpio, 1);
+		usleep_range(1000, 2000);
+		gpiod_set_value_cansleep(ctx->enable_gpio, 0);
+		usleep_range(1000, 2000);
+	}
 	gpiod_set_value_cansleep(ctx->enable_gpio, 1);
 	msleep(150);
 
 	dsi_ctx.accum_err = ctx->desc->init(ctx);
 
-	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
-	mipi_dsi_msleep(&dsi_ctx, 120);
-	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+	/* The RMX init table already sent sleep-out and display-on. */
+	if (ctx->desc != &rmx2180_desc) {
+		mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
+		mipi_dsi_msleep(&dsi_ctx, 120);
+		mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+	}
 	if (dsi_ctx.accum_err)
 		goto poweroff;
 
@@ -1194,6 +1278,8 @@ static int hx83102_prepare(struct drm_panel *panel)
 poweroff:
 	gpiod_set_value_cansleep(ctx->enable_gpio, 0);
 	regulator_disable(ctx->avee);
+	if (ctx->desc == &rmx2180_desc)
+		usleep_range(2000, 2500);
 poweroffavdd:
 	regulator_disable(ctx->avdd);
 poweroff1v8:
@@ -1245,34 +1331,32 @@ static int hx83102_bl_update_status(struct backlight_device *bl)
 {
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
 	u16 brightness = backlight_get_brightness(bl);
+	unsigned long flags = dsi->mode_flags;
 	int ret;
 
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
+	/* Realme's LCM accepts 11-bit levels but sends a 12-bit DCS value. */
+	brightness = brightness * 4095 / bl->props.max_brightness;
 	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
-	if (ret < 0)
-		return ret;
-
-	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
-
-	return 0;
+	dsi->mode_flags = flags;
+	return ret;
 }
 
 static int hx83102_bl_get_brightness(struct backlight_device *bl)
 {
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
 	u16 brightness;
+	unsigned long flags = dsi->mode_flags;
 	int ret;
 
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
 	ret = mipi_dsi_dcs_get_display_brightness_large(dsi, &brightness);
+	dsi->mode_flags = flags;
 	if (ret < 0)
 		return ret;
-
-	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
-
-	return brightness;
+	return DIV_ROUND_CLOSEST((unsigned int)brightness * bl->props.max_brightness, 4095);
 }
 
 static const struct backlight_ops hx83102_bl_ops = {
@@ -1281,13 +1365,15 @@ static const struct backlight_ops hx83102_bl_ops = {
 };
 
 static struct backlight_device *
-hx83102_create_dcs_backlight(struct mipi_dsi_device *dsi)
+hx83102_create_dcs_backlight(struct hx83102 *ctx)
 {
+	struct mipi_dsi_device *dsi = ctx->dsi;
 	struct device *dev = &dsi->dev;
+	unsigned int max = ctx->desc == &rmx2180_desc ? 2047 : 4095;
 	const struct backlight_properties props = {
 		.type = BACKLIGHT_RAW,
-		.brightness = 4095,
-		.max_brightness = 4095,
+		.brightness = max,
+		.max_brightness = max,
 	};
 
 	return devm_backlight_device_register(dev, dev_name(dev), dev, dsi,
@@ -1327,7 +1413,7 @@ static int hx83102_panel_add(struct hx83102 *ctx)
 
 	/* Use DSI-based backlight as fallback if available */
 	if (ctx->desc->has_backlight && !ctx->base.backlight) {
-		ctx->base.backlight = hx83102_create_dcs_backlight(ctx->dsi);
+		ctx->base.backlight = hx83102_create_dcs_backlight(ctx);
 		if (IS_ERR(ctx->base.backlight))
 			return dev_err_probe(dev, PTR_ERR(ctx->base.backlight),
 					     "Failed to create backlight\n");
@@ -1352,7 +1438,7 @@ static int hx83102_probe(struct mipi_dsi_device *dsi)
 		return PTR_ERR(ctx);
 
 	desc = of_device_get_match_data(&dsi->dev);
-	dsi->lanes = 4;
+	dsi->lanes = desc == &rmx2180_desc ? 3 : 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
 	if (desc->mode_flags)
 		dsi->mode_flags = desc->mode_flags;
@@ -1372,6 +1458,7 @@ static int hx83102_probe(struct mipi_dsi_device *dsi)
 }
 
 static const struct of_device_id hx83102_of_match[] = {
+	{ .compatible = "realme,rmx2180-hx83102d", .data = &rmx2180_desc },
 	{ .compatible = "boe,nv110wum-l60",
 	.data = &boe_nv110wum_desc
 	},
