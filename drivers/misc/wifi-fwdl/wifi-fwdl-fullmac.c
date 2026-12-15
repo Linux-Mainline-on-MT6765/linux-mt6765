@@ -518,6 +518,8 @@ module_param_named(diag_probe, wfwdl_diag_probe, bool, 0644);
 /* HT20 1x1: enabled by default (user confirmed AP/firmware path ok); can be disabled via wfwdl.ht=0 for debug. */
 static bool wfwdl_ht = true;
 module_param_named(ht, wfwdl_ht, bool, 0644);
+static bool wfwdl_ps;
+module_param_named(ps, wfwdl_ps, bool, 0644);
 #define MGMT_HDR_LEN			24
 #define AUTH_HDR_LEN			(MGMT_HDR_LEN + 6)
 
@@ -884,7 +886,9 @@ struct wfwdl {
 	bool bss_active;
 	bool sta_active;
 	bool ps_enabled;
+	bool bss_absent;
 	struct work_struct disconn_work;
+	struct work_struct tx_stall_work;
 	u16 disconnect_reason;
 	bool disconnect_locally;
 	bool key_pairwise;
@@ -1382,6 +1386,118 @@ static int wfwdl_pdma_setup(struct wfwdl *w)
 	return 0;
 }
 
+static void wfwdl_resync_tx_rings(struct wfwdl *w)
+{
+	unsigned long flags;
+	u32 cmd_cidx, cmd_didx, data_cidx, data_didx, glo;
+	int i;
+
+	if (!w->fw_ready || READ_ONCE(w->removing))
+		return;
+
+	wfwdl_ensure_driver_own(w);
+	wr(w, WPDMA_PAUSE_TX_Q, 0);
+
+	cmd_cidx = rd(w, TX_CMD_CIDX) & (TX_RING_SZ - 1);
+	cmd_didx = rd(w, TX_CMD_DIDX) & (TX_RING_SZ - 1);
+	data_cidx = rd(w, TX_DATA_CIDX) & (TX_DATA_SZ - 1);
+	data_didx = rd(w, TX_DATA_DIDX) & (TX_DATA_SZ - 1);
+	glo = rd(w, WPDMA_GLO_CFG);
+
+	if (cmd_cidx != cmd_didx || data_cidx != data_didx) {
+		pr_crit("WFWD: resync TX rings cmd=%u/%u data=%u/%u glo=0x%x\n",
+			cmd_cidx, cmd_didx, data_cidx, data_didx, glo);
+
+		wr(w, WPDMA_GLO_CFG, glo & ~BIT(0));
+		for (i = 0; i < 50; i++) {
+			if (!(rd(w, WPDMA_GLO_CFG) & BIT(1)))
+				break;
+			usleep_range(500, 1000);
+		}
+
+		/* Reset only TX ring 0 (data) and TX ring 15 (cmd). */
+		wr(w, WPDMA_RST_PTR, BIT(0) | BIT(15));
+
+		spin_lock_bh(&w->cmd_ring_lock);
+		wr(w, TX_CMD_CIDX, 0);
+		for (i = 0; i < TX_RING_SZ; i++)
+			WRITE_ONCE(w->cmd_desc[i].w1, BIT(31));
+		wmb();
+		spin_unlock_bh(&w->cmd_ring_lock);
+
+		spin_lock_irqsave(&w->tx_data_lock, flags);
+		wr(w, TX_DATA_CIDX, 0);
+		for (i = 0; i < TX_DATA_SZ; i++)
+			WRITE_ONCE(w->data_tx_desc[i].w1, BIT(31));
+		wmb();
+		spin_unlock_irqrestore(&w->tx_data_lock, flags);
+	} else {
+		spin_lock_bh(&w->cmd_ring_lock);
+		for (i = 0; i < TX_RING_SZ; i++)
+			if (!(READ_ONCE(w->cmd_desc[i].w1) & BIT(31)))
+				WRITE_ONCE(w->cmd_desc[i].w1, BIT(31));
+		wmb();
+		spin_unlock_bh(&w->cmd_ring_lock);
+
+		spin_lock_irqsave(&w->tx_data_lock, flags);
+		for (i = 0; i < TX_DATA_SZ; i++)
+			if (!(READ_ONCE(w->data_tx_desc[i].w1) & BIT(31)))
+				WRITE_ONCE(w->data_tx_desc[i].w1, BIT(31));
+		wmb();
+		spin_unlock_irqrestore(&w->tx_data_lock, flags);
+	}
+
+	glo = rd(w, WPDMA_GLO_CFG);
+	if ((glo & (BIT(0) | BIT(2))) != (BIT(0) | BIT(2)) ||
+	    (glo & GLO_CFG_FWDL_BYPASS))
+		wr(w, WPDMA_GLO_CFG,
+		   (glo | GLO_CFG_ENABLE_MASK) & ~GLO_CFG_FWDL_BYPASS);
+	wr(w, WPDMA_PAUSE_TX_Q, 0);
+}
+
+/* Wait for TX CMD and TX DATA rings to drain; resync if stalled. */
+static void wfwdl_wait_tx_drain(struct wfwdl *w, unsigned int timeout_ms)
+{
+	unsigned int i;
+	u32 cmd_cidx, cmd_didx, data_cidx, data_didx, glo;
+
+	if (!w->fw_ready)
+		return;
+
+	for (i = 0; i < timeout_ms; i++) {
+		wfwdl_ensure_driver_own(w);
+		cmd_cidx = rd(w, TX_CMD_CIDX) & (TX_RING_SZ - 1);
+		cmd_didx = rd(w, TX_CMD_DIDX) & (TX_RING_SZ - 1);
+		data_cidx = rd(w, TX_DATA_CIDX) & (TX_DATA_SZ - 1);
+		data_didx = rd(w, TX_DATA_DIDX) & (TX_DATA_SZ - 1);
+		glo = rd(w, WPDMA_GLO_CFG);
+
+		if (cmd_cidx == cmd_didx && data_cidx == data_didx &&
+		    !(glo & BIT(1)))
+			return;
+		usleep_range(500, 1000);
+	}
+
+	pr_crit("WFWD: TX drain timeout cmd=%u/%u data=%u/%u glo=0x%x\n",
+		cmd_cidx, cmd_didx, data_cidx, data_didx, glo);
+	wfwdl_resync_tx_rings(w);
+}
+
+static void wfwdl_tx_stall_work(struct work_struct *work)
+{
+	struct wfwdl *w = container_of(work, struct wfwdl, tx_stall_work);
+
+	if (READ_ONCE(w->removing) || !w->fw_ready)
+		return;
+
+	wfwdl_wait_tx_drain(w, 20);
+	wfwdl_resync_tx_rings(w);
+
+	if (w->ndev && READ_ONCE(w->associated) &&
+	    !READ_ONCE(w->bss_absent) && netif_running(w->ndev))
+		netif_wake_queue(w->ndev);
+}
+
 /* Transmit one FWDL packet and wait for the DMA to consume its slot. */
 static int wfwdl_tx(struct wfwdl *w, u8 cid, u8 pkt_ft, u16 pq_id,
 		    const u8 *payload, u32 payload_len)
@@ -1439,10 +1555,13 @@ static int wfwdl_tx_normal(struct wfwdl *w, u8 cid, u8 set_query,
 	seq = (seq_io && *seq_io) ? *seq_io : w->seq++;
 	spin_lock_bh(&w->cmd_ring_lock);
 	idx = rd(w, TX_CMD_CIDX) & (TX_RING_SZ - 1);
-	if (!(READ_ONCE(w->cmd_desc[idx].w1) & BIT(31))) {
+	val = rd(w, TX_CMD_DIDX) & (TX_RING_SZ - 1);
+	if (val != idx || !(READ_ONCE(w->cmd_desc[idx].w1) & BIT(31))) {
 		spin_unlock_bh(&w->cmd_ring_lock);
-		pr_crit_ratelimited("WFWD: CMD ring busy idx=0x%x cid=0x%02x\n",
-				    idx, cid);
+		pr_crit_ratelimited("WFWD: CMD ring busy idx=0x%x didx=0x%x cid=0x%02x\n",
+				    idx, val, cid);
+		if (val != idx && !READ_ONCE(w->removing))
+			schedule_work(&w->tx_stall_work);
 		return -EBUSY;
 	}
 	next = (idx + 1) & (TX_RING_SZ - 1);
@@ -1469,6 +1588,8 @@ static int wfwdl_tx_normal(struct wfwdl *w, u8 cid, u8 set_query,
 
 	pr_crit("WFWD: normal TX timeout cid=0x%02x seq=%u didx=0x%x cidx=0x%x\n",
 		cid, seq, val, next);
+	if (!READ_ONCE(w->removing))
+		schedule_work(&w->tx_stall_work);
 	return -ETIMEDOUT;
 }
 
@@ -1548,6 +1669,15 @@ static int wfwdl_tx_mgmt_cmd(struct wfwdl *w, const u8 *frame, u32 len,
 	total_len = TX_MAC_TXD_SZ + len;
 
 	idx = rd(w, TX_CMD_CIDX) & (TX_RING_SZ - 1);
+	val = rd(w, TX_CMD_DIDX) & (TX_RING_SZ - 1);
+	if (val != idx || !(READ_ONCE(w->cmd_desc[idx].w1) & BIT(31))) {
+		spin_unlock_bh(&w->cmd_ring_lock);
+		pr_crit_ratelimited("WFWD: mgmt CMD ring busy idx=0x%x didx=0x%x\n",
+				    idx, val);
+		if (val != idx && !READ_ONCE(w->removing))
+			schedule_work(&w->tx_stall_work);
+		return -EBUSY;
+	}
 	next = (idx + 1) & (TX_RING_SZ - 1);
 	fill_txd(&w->cmd_desc[idx], w->cmd_buf_dma, total_len);
 	wmb();
@@ -1573,6 +1703,8 @@ static int wfwdl_tx_mgmt_cmd(struct wfwdl *w, const u8 *frame, u32 len,
 	spin_unlock_bh(&w->cmd_ring_lock);
 	pr_crit("WFWD: mgmt CMD TX timeout len=%u didx=0x%x cidx=0x%x\n",
 		len, val, next);
+	if (!READ_ONCE(w->removing))
+		schedule_work(&w->tx_stall_work);
 	return -ETIMEDOUT;
 }
 
@@ -1607,9 +1739,12 @@ static int wfwdl_tx_data_frame(struct wfwdl *w, const u8 *frame, u32 len,
 	 */
 	spin_lock_irqsave(&w->tx_data_lock, flags);
 	idx = rd(w, TX_DATA_CIDX) & (TX_DATA_SZ - 1);
+	val = rd(w, TX_DATA_DIDX) & (TX_DATA_SZ - 1);
 	next = (idx + 1) & (TX_DATA_SZ - 1);
-	if (!(READ_ONCE(w->data_tx_desc[idx].w1) & BIT(31))) {
+	if (val != idx || !(READ_ONCE(w->data_tx_desc[idx].w1) & BIT(31))) {
 		spin_unlock_irqrestore(&w->tx_data_lock, flags);
+		if (val != idx && !READ_ONCE(w->removing))
+			schedule_work(&w->tx_stall_work);
 		return -EBUSY;
 	}
 	txd = w->data_tx_buf + idx * TX_DATA_BUF_SZ;
@@ -1668,8 +1803,10 @@ static int wfwdl_tx_data_frame(struct wfwdl *w, const u8 *frame, u32 len,
 	val = READ_ONCE(w->data_tx_desc[idx].w1);
 	spin_unlock_irqrestore(&w->tx_data_lock, flags);
 
-	pr_crit("WFWD: data TX timeout len=%u cidx=0x%x w1=0x%x\n",
-		len, next, val);
+	pr_crit("WFWD: data TX timeout len=%u cidx=0x%x didx=0x%x w1=0x%x\n",
+		len, next, rd(w, TX_DATA_DIDX) & (TX_DATA_SZ - 1), val);
+	if (!READ_ONCE(w->removing))
+		schedule_work(&w->tx_stall_work);
 	return -ETIMEDOUT;
 }
 
@@ -2670,7 +2807,8 @@ static void wfwdl_conn_work(struct work_struct *work)
 	enc_absent = w->enc_absent;
 	bcn_int = w->beacon_interval;
 	dtim = w->dtim_period;
-	ps_profile = w->ps_enabled ? WFWD_PSP_FAST : WFWD_PSP_CAM;
+	/* We have to wait for firmware connection completion, only send the PS profile if PS is enabled. */
+	ps_profile = (wfwdl_ps && w->ps_enabled) ? WFWD_PSP_FAST : WFWD_PSP_CAM;
 	mutex_unlock(&w->cmd_mutex);
 
 	if (READ_ONCE(w->conn_abort))
@@ -2838,6 +2976,7 @@ static void wfwdl_disconn_work(struct work_struct *work)
 	was_active = was_up || READ_ONCE(w->conn.state) != 0 ||
 		     sta_up || bss_up || READ_ONCE(w->ch_active);
 	WRITE_ONCE(w->associated, false);
+	WRITE_ONCE(w->bss_absent, false);
 	reason = w->disconnect_reason;
 	locally = w->disconnect_locally;
 	WRITE_ONCE(w->conn.state, 0);
@@ -4170,8 +4309,21 @@ static void wfwdl_handle_event(struct wfwdl *w, const u8 *buf)
 	 * without ever being sent -- exactly the TX_DONE we are seeing.
 	 */
 	if (eid == EVENT_ID_BSS_ABSENCE && rx_len >= 32) {
+		u8 bss_idx = buf[28];
+		bool absent = !!buf[29];
+
 		pr_crit_ratelimited("WFWD: BSS_ABSENCE bss=%u absent=%u quota=%u\n",
-				    buf[28], buf[29], buf[30]);
+				    bss_idx, absent, buf[30]);
+		if (bss_idx == WFWD_BSS_INDEX) {
+			WRITE_ONCE(w->bss_absent, absent);
+			wfwdl_ensure_driver_own(w);
+			if (w->ndev && netif_running(w->ndev)) {
+				if (absent)
+					netif_stop_queue(w->ndev);
+				else if (READ_ONCE(w->associated))
+					netif_wake_queue(w->ndev);
+			}
+		}
 		return;
 	}
 	/* EVENT_ACTIVATE_STA_REC: mac[6], sta_rec_idx, bss_index. */
@@ -5016,6 +5168,7 @@ static int wfwdl_connect(struct wiphy *wiphy, struct net_device *dev,
 	w->last_rssi = 0;
 	w->last_rx_jiffies = jiffies;
 	WRITE_ONCE(w->associated, false);
+	WRITE_ONCE(w->bss_absent, false);
 	WRITE_ONCE(w->conn.state, 0);
 	mutex_unlock(&w->cmd_mutex);
 
@@ -5261,12 +5414,13 @@ static int wfwdl_set_power_mgmt(struct wiphy *wiphy, struct net_device *dev,
 {
 	struct wfwdl_wiphy_priv *priv = wiphy_priv(wiphy);
 	struct wfwdl *w = priv->w;
-	u8 ps_profile = enabled ? WFWD_PSP_FAST : WFWD_PSP_CAM;
+	bool ps = wfwdl_ps && enabled;
+	u8 ps_profile = ps ? WFWD_PSP_FAST : WFWD_PSP_CAM;
 
 	(void)dev;
 	(void)timeout;
 	mutex_lock(&w->cmd_mutex);
-	w->ps_enabled = enabled;
+	w->ps_enabled = ps;
 	mutex_unlock(&w->cmd_mutex);
 
 	if (!w->fw_ready || w->removing)
@@ -5393,6 +5547,11 @@ static int wfwdl_net_open(struct net_device *ndev)
 	struct wfwdl *w = priv->w;
 
 	wfwdl_ensure_driver_own(w);
+	wfwdl_wait_tx_drain(w, 50);
+	wfwdl_resync_tx_rings(w);
+	wfwdl_drain_rx(w);
+
+	WRITE_ONCE(w->bss_absent, false);
 	mutex_lock(&w->cmd_mutex);
 	memcpy(w->mac_addr, ndev->dev_addr, ETH_ALEN);
 	mutex_unlock(&w->cmd_mutex);
@@ -5411,6 +5570,13 @@ static int wfwdl_net_stop(struct net_device *ndev)
 	struct cfg80211_scan_request *req;
 	struct cfg80211_scan_info info = { .aborted = true };
 	bool had_scan;
+
+	/* Stop TX and wait for in-flight ndo_start_xmit before tearing down
+	 * firmware state or draining the TX/CMD rings.
+	 */
+	netif_tx_disable(ndev);
+	netif_carrier_off(ndev);
+	WRITE_ONCE(w->bss_absent, false);
 
 	/* Abort any running scan and wait for scan_work before shutting down
 	 * the interface so rapid NetworkManager down/up cycles start cleanly.
@@ -5435,9 +5601,11 @@ static int wfwdl_net_stop(struct net_device *ndev)
 	/* Abort any pending connect or active BSS before returning from stop. */
 	wfwdl_trigger_disconnect(w, WLAN_REASON_DEAUTH_LEAVING, true);
 	flush_work(&w->disconn_work);
+	cancel_work_sync(&w->tx_stall_work);
 
-	netif_stop_queue(ndev);
-	netif_carrier_off(ndev);
+	wfwdl_wait_tx_drain(w, 100);
+	wfwdl_drain_rx(w);
+
 	pr_crit("WFWD: netdev %s stopped\n", ndev->name);
 	return 0;
 }
@@ -5455,6 +5623,11 @@ static netdev_tx_t wfwdl_net_xmit(struct sk_buff *skb,
 		ndev->stats.tx_dropped++;
 		dev_kfree_skb(skb);
 		return NETDEV_TX_OK;
+	}
+
+	if (READ_ONCE(w->bss_absent)) {
+		netif_stop_queue(ndev);
+		return NETDEV_TX_BUSY;
 	}
 
 	/* EAPOL key exchange frames must stay unprotected even after the PTK
@@ -5519,6 +5692,7 @@ static void wfwdl_cfg80211_exit(struct wfwdl *w)
 	cancel_work_sync(&w->scan_work);
 	cancel_work_sync(&w->conn.work);
 	cancel_work_sync(&w->disconn_work);
+	cancel_work_sync(&w->tx_stall_work);
 	cancel_delayed_work_sync(&w->poll_work);
 	mutex_lock(&w->cmd_mutex);
 	kfree(w->conn.ie);
@@ -5527,6 +5701,7 @@ static void wfwdl_cfg80211_exit(struct wfwdl *w)
 	w->conn.resp_ie = NULL;
 	WRITE_ONCE(w->conn.state, 0);
 	WRITE_ONCE(w->associated, false);
+	WRITE_ONCE(w->bss_absent, false);
 	mutex_unlock(&w->cmd_mutex);
 #if 0 /* fullmac driver: softmac disabled */
 	if (softmac) {
@@ -5650,6 +5825,7 @@ static int wfwdl_probe(struct platform_device *pdev)
 	INIT_WORK(&w->scan_work, wfwdl_scan_work);
 	INIT_WORK(&w->conn.work, wfwdl_conn_work);
 	INIT_WORK(&w->disconn_work, wfwdl_disconn_work);
+	INIT_WORK(&w->tx_stall_work, wfwdl_tx_stall_work);
 	INIT_DELAYED_WORK(&w->poll_work, wfwdl_poll_work);
 
 	w->csr = devm_platform_ioremap_resource(pdev, 0);
