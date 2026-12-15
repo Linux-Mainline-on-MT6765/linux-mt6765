@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt6765-spm-sleep.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6765 SPM system suspend
+
+maintainers:
+  - AngeloGioacchino Del Regno <angelogioacchino.delregno@collabora.com>
+
+description:
+  The SPM PCM firmware that LK loads performs suspend to RAM on MT6765. The
+  node describes the SSPM mailbox used to notify the SPM, the SPM interrupt
+  and the registers with the wake status, the keypad that can wake the SoC
+  and the firmware entry to run for the board's DRAM type.
+
+properties:
+  $nodename:
+    pattern: "^sleep@[0-9a-f]+$"
+
+  compatible:
+    const: mediatek,mt6765-spm-sleep
+
+  reg:
+    minItems: 3
+    items:
+      - description: SSPM mailbox 1
+      - description: SSPM mailbox 1 control registers
+      - description: SPM interrupt status register
+      - description: SPM software flags and wake status
+      - description: PCM status registers
+
+  interrupts:
+    maxItems: 1
+
+  mediatek,spmfw-idx:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      Entry of the SPM firmware image to run, selected by the board's DRAM
+      type and rate.
+
+  mediatek,wakeup-keypad:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Keypad that can wake the SoC from deep sleep; its interrupt is replayed
+      from the SPM wake status.
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - mediatek,spmfw-idx
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    sleep@10460000 {
+        compatible = "mediatek,mt6765-spm-sleep";
+        reg = <0x10460000 0x100>,
+              <0x10461000 0x10>,
+              <0x10006158 0x4>,
+              <0x10006600 0x10>,
+              <0x10006100 0x80>;
+        interrupts = <GIC_SPI 181 IRQ_TYPE_LEVEL_LOW>;
+        mediatek,spmfw-idx = <1>;
+        mediatek,wakeup-keypad = <&keypad>;
+        status = "disabled";
+    };
+
+    keypad: keypad {
+    };

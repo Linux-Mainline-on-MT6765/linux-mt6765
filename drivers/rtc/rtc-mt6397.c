@@ -13,9 +13,26 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/reboot-mode.h>
 #include <linux/regmap.h>
 #include <linux/rtc.h>
 #include <linux/mfd/mt6397/rtc.h>
+
+#define MT6357_RTC_MIN_YEAR	1968
+#define MT6357_RTC_MAX_YEAR	2095
+#define MT6357_RTC_YEAR_OFFSET	(MT6357_RTC_MIN_YEAR - 1900)
+
+/*
+ * Boot-mode bits the MT6357 bootloader reads from RTC_PDN1: recovery (bits 4-5)
+ * and fastboot (bit 13), as the vendor kernel's rtc_mark_recovery/_fast set them.
+ */
+#define MT6357_RTC_PDN1			0x002c
+#define MT6357_RTC_PDN1_BOOT_MODES	(GENMASK(5, 4) | BIT(13))
+
+struct mt6357_rtc_reboot {
+	struct reboot_mode_driver reboot;
+	struct mt6397_rtc *rtc;
+};
 
 static int mtk_rtc_write_trigger(struct mt6397_rtc *rtc)
 {
@@ -36,6 +53,41 @@ static int mtk_rtc_write_trigger(struct mt6397_rtc *rtc)
 			"failed to write WRTGR: %d\n", ret);
 
 	return ret;
+}
+
+static int mt6357_rtc_reboot_write(struct reboot_mode_driver *reboot,
+				   unsigned int magic)
+{
+	struct mt6397_rtc *rtc =
+		container_of(reboot, struct mt6357_rtc_reboot, reboot)->rtc;
+	int ret;
+
+	if (magic & ~MT6357_RTC_PDN1_BOOT_MODES)
+		return -EINVAL;
+	mutex_lock(&rtc->lock);
+	ret = regmap_update_bits(rtc->regmap, rtc->addr_base + MT6357_RTC_PDN1,
+				 MT6357_RTC_PDN1_BOOT_MODES, magic);
+	if (!ret)
+		ret = mtk_rtc_write_trigger(rtc);
+	mutex_unlock(&rtc->lock);
+	return ret;
+}
+
+/* mode-<cmd> = <PDN1 bits> properties in the RTC node, if any. */
+static int mt6357_rtc_reboot_register(struct platform_device *pdev,
+				      struct mt6397_rtc *rtc)
+{
+	struct mt6357_rtc_reboot *r;
+
+	if (!IS_ENABLED(CONFIG_REBOOT_MODE) || !pdev->dev.of_node)
+		return 0;
+	r = devm_kzalloc_obj(&pdev->dev, *r);
+	if (!r)
+		return -ENOMEM;
+	r->rtc = rtc;
+	r->reboot.dev = &pdev->dev;
+	r->reboot.write = mt6357_rtc_reboot_write;
+	return devm_reboot_mode_register(&pdev->dev, &r->reboot);
 }
 
 static irqreturn_t mtk_rtc_irq_handler_thread(int irq, void *data)
@@ -97,6 +149,8 @@ static int mtk_rtc_read_time(struct device *dev, struct rtc_time *tm)
 			goto exit;
 	} while (sec < tm->tm_sec);
 
+	tm->tm_year += rtc->year_offset;
+
 	/* HW register start mon/wday from one, but tm_mon/tm_wday start from zero. */
 	tm->tm_mon--;
 	tm->tm_wday--;
@@ -120,7 +174,7 @@ static int mtk_rtc_set_time(struct device *dev, struct rtc_time *tm)
 	data[RTC_OFFSET_DOM] = tm->tm_mday;
 	data[RTC_OFFSET_DOW] = tm->tm_wday;
 	data[RTC_OFFSET_MTH] = tm->tm_mon;
-	data[RTC_OFFSET_YEAR] = tm->tm_year;
+	data[RTC_OFFSET_YEAR] = tm->tm_year - rtc->year_offset;
 
 	mutex_lock(&rtc->lock);
 	ret = regmap_bulk_write(rtc->regmap, rtc->addr_base + RTC_TC_SEC,
@@ -168,6 +222,7 @@ static int mtk_rtc_read_alarm(struct device *dev, struct rtc_wkalrm *alm)
 	tm->tm_mon = data[RTC_OFFSET_MTH] & RTC_AL_MTH_MASK;
 	tm->tm_year = data[RTC_OFFSET_YEAR] & RTC_AL_YEA_MASK;
 
+	tm->tm_year += rtc->year_offset;
 	tm->tm_mon--;
 
 	return 0;
@@ -202,7 +257,8 @@ static int mtk_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alm)
 	data[RTC_OFFSET_MTH] = ((data[RTC_OFFSET_MTH] & ~(RTC_AL_MTH_MASK)) |
 				(tm->tm_mon & RTC_AL_MTH_MASK));
 	data[RTC_OFFSET_YEAR] = ((data[RTC_OFFSET_YEAR] & ~(RTC_AL_YEA_MASK)) |
-				(tm->tm_year & RTC_AL_YEA_MASK));
+				((tm->tm_year - rtc->year_offset) &
+				 RTC_AL_YEA_MASK));
 
 	if (alm->enabled) {
 		ret = regmap_bulk_write(rtc->regmap,
@@ -332,6 +388,7 @@ static int mtk_rtc_probe(struct platform_device *pdev)
 	};
 	struct mt6397_rtc *rtc;
 	int ret;
+	u32 start_year;
 
 	rtc = devm_kzalloc_obj(&pdev->dev, struct mt6397_rtc);
 	if (!rtc)
@@ -371,14 +428,39 @@ static int mtk_rtc_probe(struct platform_device *pdev)
 	device_init_wakeup(&pdev->dev, true);
 
 	rtc->rtc_dev->ops = &mtk_rtc_ops;
-	rtc->rtc_dev->range_min = RTC_TIMESTAMP_BEGIN_1900;
-	rtc->rtc_dev->range_max = mktime64(2027, 12, 31, 23, 59, 59);
-	rtc->rtc_dev->start_secs = mktime64(1968, 1, 2, 0, 0, 0);
+	if (of_device_is_compatible(pdev->dev.of_node, "mediatek,mt6357-rtc") &&
+	    !of_property_read_u32(pdev->dev.of_node, "start-year", &start_year) &&
+	    start_year == MT6357_RTC_MIN_YEAR) {
+		/*
+		 * The MT6357 counts years from 1968 through 2095 in a 7-bit
+		 * register.  Describe that hardware range directly so the RTC
+		 * core does not shift it again, and translate the raw counter
+		 * to the RTC class epoch in the read/write paths.
+		 */
+		rtc->year_offset = MT6357_RTC_YEAR_OFFSET;
+		rtc->rtc_dev->range_min =
+			mktime64(MT6357_RTC_MIN_YEAR, 1, 1, 0, 0, 0);
+		rtc->rtc_dev->range_max =
+			mktime64(MT6357_RTC_MAX_YEAR, 12, 31, 23, 59, 59);
+		rtc->rtc_dev->start_secs =
+			mktime64(MT6357_RTC_MIN_YEAR, 1, 1, 0, 0, 0);
+	} else {
+		rtc->rtc_dev->range_min = RTC_TIMESTAMP_BEGIN_1900;
+		rtc->rtc_dev->range_max =
+			mktime64(2027, 12, 31, 23, 59, 59);
+		rtc->rtc_dev->start_secs = mktime64(1968, 1, 2, 0, 0, 0);
+	}
 	rtc->rtc_dev->set_start_time = true;
 
 	ret = devm_rtc_register_device(rtc->rtc_dev);
 	if (ret)
 		return ret;
+
+	if (rtc->data->has_reboot_mode) {
+		ret = mt6357_rtc_reboot_register(pdev, rtc);
+		if (ret)
+			dev_warn(&pdev->dev, "no reboot modes: %d\n", ret);
+	}
 
 	nvmem_cfg.priv = rtc;
 
@@ -410,6 +492,11 @@ static int mt6397_rtc_resume(struct device *dev)
 static SIMPLE_DEV_PM_OPS(mt6397_pm_ops, mt6397_rtc_suspend,
 			mt6397_rtc_resume);
 
+static const struct mtk_rtc_data mt6357_rtc_data = {
+	.wrtgr = RTC_WRTGR_MT6358,
+	.has_reboot_mode = true,
+};
+
 static const struct mtk_rtc_data mt6358_rtc_data = {
 	.wrtgr = RTC_WRTGR_MT6358,
 };
@@ -420,7 +507,7 @@ static const struct mtk_rtc_data mt6397_rtc_data = {
 
 static const struct of_device_id mt6397_rtc_of_match[] = {
 	{ .compatible = "mediatek,mt6323-rtc", .data = &mt6397_rtc_data },
-	{ .compatible = "mediatek,mt6357-rtc", .data = &mt6358_rtc_data },
+	{ .compatible = "mediatek,mt6357-rtc", .data = &mt6357_rtc_data },
 	{ .compatible = "mediatek,mt6358-rtc", .data = &mt6358_rtc_data },
 	{ .compatible = "mediatek,mt6397-rtc", .data = &mt6397_rtc_data },
 	{ }

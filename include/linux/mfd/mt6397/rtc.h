@@ -72,6 +72,7 @@
 
 struct mtk_rtc_data {
 	u32                     wrtgr;
+	bool                    has_reboot_mode;
 };
 
 struct mt6397_rtc {
@@ -83,6 +84,7 @@ struct mt6397_rtc {
 	int                     irq;
 	u32                     addr_base;
 	const struct mtk_rtc_data *data;
+	int                     year_offset;
 };
 
 #endif /* _LINUX_MFD_MT6397_RTC_H_ */

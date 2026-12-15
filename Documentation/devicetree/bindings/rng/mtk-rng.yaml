@@ -20,6 +20,7 @@ properties:
           - mediatek,mt7981-rng
       - items:
           - enum:
+              - mediatek,mt6765-rng
               - mediatek,mt7622-rng
               - mediatek,mt7629-rng
               - mediatek,mt7986-rng
