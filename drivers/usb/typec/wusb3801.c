@@ -311,25 +311,25 @@ static int wusb3801_ensure_otg_supply(struct wusb3801 *wusb3801)
  * The charger boost must be stable before the external VBUS switch is
  * closed, so enable the optional boost supply first and disable it last.
  */
-static void wusb3801_vbus_enable(struct wusb3801 *wusb3801)
+static int wusb3801_vbus_enable(struct wusb3801 *wusb3801)
 {
 	struct device *dev = wusb3801->dev;
 	int ret;
 
 	if (wusb3801->vbus_on)
-		return;
+		return 0;
 
 	ret = wusb3801_ensure_otg_supply(wusb3801);
 	if (ret) {
 		dev_warn(dev, "OTG boost supply unavailable: %d\n", ret);
-		return;
+		return ret;
 	}
 
 	if (wusb3801->otg_supply) {
 		ret = regulator_enable(wusb3801->otg_supply);
 		if (ret) {
 			dev_warn(dev, "Failed to enable OTG boost: %d\n", ret);
-			return;
+			return ret;
 		}
 	}
 
@@ -339,11 +339,12 @@ static void wusb3801_vbus_enable(struct wusb3801 *wusb3801)
 			dev_warn(dev, "Failed to enable VBUS: %d\n", ret);
 			if (wusb3801->otg_supply)
 				regulator_disable(wusb3801->otg_supply);
-			return;
+			return ret;
 		}
 	}
 
 	wusb3801->vbus_on = true;
+	return 0;
 }
 
 static void wusb3801_vbus_disable(struct wusb3801 *wusb3801)
@@ -457,9 +458,11 @@ static void wusb3801_hw_update(struct wusb3801 *wusb3801)
 		status |= wusb3801->patched_orientation;
 	}
 
-	if (!hold_role && partner_type == WUSB3801_STAT_PARTNER_SNK)
-		wusb3801_vbus_enable(wusb3801);
-	else if (!hold_role)
+	if (!hold_role && partner_type == WUSB3801_STAT_PARTNER_SNK) {
+		ret = wusb3801_vbus_enable(wusb3801);
+		if (ret)
+			return;
+	} else if (!hold_role)
 		wusb3801_vbus_disable(wusb3801);
 
 	if (partner_type != wusb3801->partner_type) {
@@ -493,9 +496,14 @@ static void wusb3801_hw_update(struct wusb3801 *wusb3801)
 
 		if (partner_type != WUSB3801_STAT_PARTNER_STANDBY) {
 			wusb3801->partner = typec_register_partner(port, &desc);
-			if (IS_ERR(wusb3801->partner))
+			if (IS_ERR(wusb3801->partner)) {
 				dev_err(dev, "Failed to register partner: %ld\n",
 					PTR_ERR(wusb3801->partner));
+				wusb3801->partner = NULL;
+				if (!hold_role)
+					wusb3801_vbus_disable(wusb3801);
+				return;
+			}
 		}
 
 		data_role = pwr_role == TYPEC_SOURCE ? TYPEC_HOST : TYPEC_DEVICE;
@@ -505,9 +513,16 @@ static void wusb3801_hw_update(struct wusb3801 *wusb3801)
 
 		if (wusb3801->role_sw && !hold_role) {
 			ret = usb_role_switch_set_role(wusb3801->role_sw, role);
-			if (ret)
+			if (ret) {
 				dev_warn(dev, "Failed to set %s role: %d\n",
 					 usb_role_string(role), ret);
+				if (wusb3801->partner) {
+					typec_unregister_partner(wusb3801->partner);
+					wusb3801->partner = NULL;
+				}
+				wusb3801_vbus_disable(wusb3801);
+				return;
+			}
 		}
 	}
 
@@ -753,6 +768,11 @@ static int wusb3801_probe(struct i2c_client *client)
 	return 0;
 
 err_unregister_port:
+	if (wusb3801->role_sw && !hold_role)
+		usb_role_switch_set_role(wusb3801->role_sw, USB_ROLE_NONE);
+	if (wusb3801->partner)
+		typec_unregister_partner(wusb3801->partner);
+	wusb3801_vbus_disable(wusb3801);
 	typec_unregister_port(wusb3801->port);
 err_put_connector:
 	fwnode_handle_put(connector);

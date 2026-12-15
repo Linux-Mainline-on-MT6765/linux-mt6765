@@ -492,6 +492,21 @@ static int mt6357_fg_probe(struct platform_device *pdev)
 	if (!dev_of_node(dev))
 		return -ENODEV;
 
+	/* Both implementations own the same FGADC registers. */
+	{
+		struct device_node *parent = of_get_parent(dev_of_node(dev));
+		struct device_node *sibling;
+
+		for_each_available_child_of_node(parent, sibling) {
+			if (of_device_is_compatible(sibling, "mediatek,mt6357-battery")) {
+				of_node_put(sibling);
+				of_node_put(parent);
+				return dev_err_probe(dev, -EINVAL, "multiple MT6357 gauges enabled\n");
+			}
+		}
+		of_node_put(parent);
+	}
+
 	chip = dev_get_drvdata(dev->parent);
 	if (!chip || !chip->regmap)
 		return -ENODEV;
