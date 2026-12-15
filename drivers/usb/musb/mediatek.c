@@ -10,10 +10,12 @@
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
+#include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/power_supply.h>
 #include <linux/usb/role.h>
 #include <linux/usb/usb_phy_generic.h>
 #include "musb_core.h"
@@ -40,6 +42,192 @@
 
 #define MTK_MUSB_CLKS_NUM	3
 
+#if IS_ENABLED(CONFIG_USB_MUSB_MEDIATEK_POWER_SUPPLY)
+struct mtk_musb_power {
+	/* Protects the budget state and the power-supply notifications. */
+	spinlock_t lock;
+	struct power_supply *psy;
+	struct power_supply_desc desc;
+	unsigned int current_ma;
+	u64 sequence;
+	bool peripheral;
+	bool stopped;
+};
+
+static const enum power_supply_property mtk_musb_power_properties[] = {
+	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_CURRENT_MAX,
+	POWER_SUPPLY_PROP_SCOPE,
+};
+
+static int mtk_musb_power_get(struct power_supply *psy,
+			      enum power_supply_property property,
+			      union power_supply_propval *val)
+{
+	struct mtk_musb_power *power = power_supply_get_drvdata(psy);
+	unsigned long flags;
+	unsigned int ma;
+
+	spin_lock_irqsave(&power->lock, flags);
+	ma = power->peripheral && !power->stopped ? power->current_ma : 0;
+	spin_unlock_irqrestore(&power->lock, flags);
+
+	switch (property) {
+	case POWER_SUPPLY_PROP_ONLINE:
+		val->intval = !!ma;
+		return 0;
+	case POWER_SUPPLY_PROP_CURRENT_MAX:
+		val->intval = ma * 1000;
+		return 0;
+	case POWER_SUPPLY_PROP_SCOPE:
+		/* A gadget constraint, not proof that the system has external power. */
+		val->intval = POWER_SUPPLY_SCOPE_DEVICE;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+/* Called from gadget callbacks, including with the controller spinlock held. */
+static int mtk_musb_power_begin(struct mtk_musb_power *power, unsigned int ma,
+				u64 *sequence)
+{
+	unsigned long flags;
+	int ret = 0;
+
+	spin_lock_irqsave(&power->lock, flags);
+	if (power->stopped) {
+		ret = -ESHUTDOWN;
+		goto unlock;
+	}
+	*sequence = ++power->sequence;
+	if (ma > 500) {
+		/* This is a USB 2 controller. Invalid requests withdraw its budget. */
+		ma = 0;
+		ret = -ERANGE;
+	}
+	if (!power->peripheral && ma) {
+		ma = 0;
+		ret = -ENOTCONN;
+	}
+	/* Reductions cannot wait for a potentially older PHY callback. */
+	if (ma < power->current_ma) {
+		power->current_ma = ma;
+		power_supply_changed(power->psy);
+	}
+unlock:
+	spin_unlock_irqrestore(&power->lock, flags);
+	return ret;
+}
+
+static int mtk_musb_power_complete(struct mtk_musb_power *power, unsigned int ma,
+				   u64 sequence, int result)
+{
+	unsigned long flags;
+	int ret = result;
+
+	spin_lock_irqsave(&power->lock, flags);
+	if (power->stopped) {
+		ret = -ESHUTDOWN;
+		goto unlock;
+	}
+	if (sequence != power->sequence) {
+		ret = -ECANCELED;
+		goto unlock;
+	}
+	if (result)
+		ma = 0;
+	if (power->current_ma != ma) {
+		power->current_ma = ma;
+		/* Core defers notifications; it never invokes consumers here. */
+		power_supply_changed(power->psy);
+	}
+unlock:
+	spin_unlock_irqrestore(&power->lock, flags);
+	return ret;
+}
+
+static void mtk_musb_power_role(struct mtk_musb_power *power, enum usb_role role)
+{
+	unsigned long flags;
+	bool peripheral = role == USB_ROLE_DEVICE;
+
+	spin_lock_irqsave(&power->lock, flags);
+	if (!power->stopped && power->peripheral != peripheral) {
+		power->peripheral = peripheral;
+		power->sequence++;
+		/* Each peripheral session needs a fresh gadget request. */
+		power->current_ma = 0;
+		power_supply_changed(power->psy);
+	}
+	spin_unlock_irqrestore(&power->lock, flags);
+}
+
+static void mtk_musb_power_stop(void *data)
+{
+	struct mtk_musb_power *power = data;
+	unsigned long flags;
+
+	spin_lock_irqsave(&power->lock, flags);
+	if (!power->stopped) {
+		power->stopped = true;
+		power->sequence++;
+		power->current_ma = 0;
+		power_supply_changed(power->psy);
+	}
+	spin_unlock_irqrestore(&power->lock, flags);
+}
+
+static int mtk_musb_power_init(struct device *dev, struct mtk_musb_power *power)
+{
+	struct power_supply_config config = {
+		.drv_data = power,
+		.fwnode = dev_fwnode(dev),
+	};
+
+	spin_lock_init(&power->lock);
+	power->desc.name = devm_kasprintf(dev, GFP_KERNEL, "%s-gadget", dev_name(dev));
+	if (!power->desc.name)
+		return -ENOMEM;
+	/*
+	 * A current budget, not a power source: without VBUS sensing an unplug reads as
+	 * bus suspend, so a USB type would keep Android reporting USB power.
+	 */
+	power->desc.type = POWER_SUPPLY_TYPE_UNKNOWN;
+	power->desc.properties = mtk_musb_power_properties;
+	power->desc.num_properties = ARRAY_SIZE(mtk_musb_power_properties);
+	power->desc.get_property = mtk_musb_power_get;
+	power->psy = devm_power_supply_register(dev, &power->desc, &config);
+	if (IS_ERR(power->psy))
+		return PTR_ERR(power->psy);
+
+	/* Stop producers before devres unregisters and drains the supply. */
+	return devm_add_action_or_reset(dev, mtk_musb_power_stop, power);
+}
+#else
+struct mtk_musb_power { };
+
+static int mtk_musb_power_init(struct device *dev, struct mtk_musb_power *power)
+{
+	return 0;
+}
+
+static int mtk_musb_power_begin(struct mtk_musb_power *power, unsigned int ma,
+				u64 *sequence)
+{
+	return 0;
+}
+
+static int mtk_musb_power_complete(struct mtk_musb_power *power, unsigned int ma,
+				   u64 sequence, int result)
+{
+	return result;
+}
+
+static void mtk_musb_power_role(struct mtk_musb_power *power, enum usb_role role) { }
+static void mtk_musb_power_stop(void *data) { }
+#endif
+
 struct mtk_glue {
 	struct device *dev;
 	struct musb *musb;
@@ -51,6 +239,9 @@ struct mtk_glue {
 	struct clk_bulk_data clks[MTK_MUSB_CLKS_NUM];
 	enum usb_role role;
 	struct usb_role_switch *role_sw;
+	bool initial_otg;
+	struct musb_platform_ops ops;
+	struct mtk_musb_power power;
 };
 
 static int mtk_musb_clks_get(struct mtk_glue *glue)
@@ -188,6 +379,7 @@ static int mtk_otg_switch_set(struct mtk_glue *glue, enum usb_role role,
 	if (role == glue->role)
 		return 0;
 
+	mtk_musb_power_role(&glue->power, USB_ROLE_NONE);
 	switch (role) {
 	case USB_ROLE_HOST:
 		if (glue->role != USB_ROLE_NONE)
@@ -204,7 +396,6 @@ static int mtk_otg_switch_set(struct mtk_glue *glue, enum usb_role role,
 			mtk_musb_teardown_role(glue, lock_musb);
 		else
 			phy_power_on(glue->phy);
-
 		mtk_musb_device_session_start(glue, lock_musb);
 		glue->phy_mode = PHY_MODE_USB_DEVICE;
 		glue->role = USB_ROLE_DEVICE;
@@ -222,6 +413,7 @@ static int mtk_otg_switch_set(struct mtk_glue *glue, enum usb_role role,
 		return -EINVAL;
 	}
 
+	mtk_musb_power_role(&glue->power, role);
 	return 0;
 }
 
@@ -294,7 +486,7 @@ static irqreturn_t mtk_musb_interrupt(int irq, void *dev_id)
 		retval = generic_interrupt(irq, musb);
 
 #if defined(CONFIG_USB_INVENTRA_DMA)
-	if (l1_ints & DMA_INT_STATUS)
+	if ((l1_ints & DMA_INT_STATUS) && musb->dma_controller)
 		retval = dma_controller_irq(irq, musb->dma_controller);
 #endif
 	return retval;
@@ -332,6 +524,17 @@ static int mtk_musb_set_mode(struct musb *musb, u8 mode)
 	enum phy_mode new_mode;
 	enum usb_role new_role;
 
+	/*
+	 * A Type-C role-switch consumer may have selected a concrete role
+	 * between role-switch registration and the core's initial OTG mode
+	 * request. Keep that role instead of resetting the controller to
+	 * OTG/NONE during probe.
+	 */
+	if (mode == MUSB_OTG && glue->initial_otg) {
+		glue->initial_otg = false;
+		return 0;
+	}
+
 	switch (mode) {
 	case MUSB_HOST:
 		new_mode = PHY_MODE_USB_HOST;
@@ -361,6 +564,30 @@ static int mtk_musb_set_mode(struct musb *musb, u8 mode)
 	return mtk_otg_switch_set(glue, new_role, false);
 }
 
+/*
+ * The glue's own registers: the controller loses them when the SoC powers
+ * it down in deep sleep, and musb_restore_context() only covers the MUSB
+ * core ones, so musb_resume() reprograms them through the enable hook.
+ */
+static void mtk_musb_glue_regs_init(struct musb *musb)
+{
+	/* Set TX/RX toggle enable */
+	musb_writew(musb->mregs, MUSB_TXTOGEN, MTK_TOGGLE_EN);
+	musb_writew(musb->mregs, MUSB_RXTOGEN, MTK_TOGGLE_EN);
+
+#if defined(CONFIG_USB_INVENTRA_DMA)
+	musb_writel(musb->mregs, MUSB_HSDMA_INTR,
+		    DMA_INTR_STATUS_MSK | DMA_INTR_UNMASK_SET_MSK);
+#endif
+	musb_writel(musb->mregs, USB_L1INTM, TX_INT_STATUS | RX_INT_STATUS |
+		    USBCOM_INT_STATUS | DMA_INT_STATUS);
+}
+
+static void mtk_musb_enable(struct musb *musb)
+{
+	mtk_musb_glue_regs_init(musb);
+}
+
 static int mtk_musb_init(struct musb *musb)
 {
 	struct device *dev = musb->controller;
@@ -372,10 +599,6 @@ static int mtk_musb_init(struct musb *musb)
 	musb->xceiv = glue->xceiv;
 	musb->is_host = false;
 	musb->isr = mtk_musb_interrupt;
-
-	/* Set TX/RX toggle enable */
-	musb_writew(musb->mregs, MUSB_TXTOGEN, MTK_TOGGLE_EN);
-	musb_writew(musb->mregs, MUSB_RXTOGEN, MTK_TOGGLE_EN);
 
 	if (musb->port_mode == MUSB_OTG) {
 		ret = mtk_otg_switch_init(glue);
@@ -393,17 +616,14 @@ static int mtk_musb_init(struct musb *musb)
 
 	phy_set_mode(glue->phy, glue->phy_mode);
 
-#if defined(CONFIG_USB_INVENTRA_DMA)
-	musb_writel(musb->mregs, MUSB_HSDMA_INTR,
-		    DMA_INTR_STATUS_MSK | DMA_INTR_UNMASK_SET_MSK);
-#endif
-	musb_writel(musb->mregs, USB_L1INTM, TX_INT_STATUS | RX_INT_STATUS |
-		    USBCOM_INT_STATUS | DMA_INT_STATUS);
+	mtk_musb_glue_regs_init(musb);
+	mtk_musb_power_role(&glue->power, glue->role);
 	return 0;
 
 err_phy_power_on:
 	phy_exit(glue->phy);
 err_phy_init:
+	mtk_musb_power_role(&glue->power, USB_ROLE_NONE);
 	if (musb->port_mode == MUSB_OTG)
 		mtk_otg_switch_exit(glue);
 	return ret;
@@ -445,6 +665,7 @@ static int mtk_musb_exit(struct musb *musb)
 	struct device *dev = musb->controller;
 	struct mtk_glue *glue = dev_get_drvdata(dev->parent);
 
+	mtk_musb_power_role(&glue->power, USB_ROLE_NONE);
 	mtk_otg_switch_exit(glue);
 	phy_power_off(glue->phy);
 	phy_exit(glue->phy);
@@ -455,9 +676,23 @@ static int mtk_musb_exit(struct musb *musb)
 	return 0;
 }
 
+static int mtk_musb_vbus_draw(struct musb *musb, unsigned int ma)
+{
+	struct mtk_glue *glue = dev_get_drvdata(musb->controller->parent);
+	u64 sequence = 0;
+	int ret;
+
+	ret = mtk_musb_power_begin(&glue->power, ma, &sequence);
+	if (ret)
+		return ret;
+	ret = usb_phy_set_power(musb->xceiv, ma);
+	return mtk_musb_power_complete(&glue->power, ma, sequence, ret);
+}
+
 static const struct musb_platform_ops mtk_musb_ops = {
 	.quirks = MUSB_DMA_INVENTRA,
 	.init = mtk_musb_init,
+	.enable = mtk_musb_enable,
 	.get_toggle = mtk_musb_get_toggle,
 	.set_toggle = mtk_musb_set_toggle,
 	.exit = mtk_musb_exit,
@@ -469,6 +704,7 @@ static const struct musb_platform_ops mtk_musb_ops = {
 	.clearw = mtk_musb_clearw,
 	.busctl_offset = mtk_musb_busctl_offset,
 	.set_mode = mtk_musb_set_mode,
+	.vbus_draw = mtk_musb_vbus_draw,
 };
 
 #define MTK_MUSB_MAX_EP_NUM	8
@@ -502,7 +738,12 @@ static const struct musb_hdrc_config mtk_musb_hdrc_config = {
 
 static const struct platform_device_info mtk_dev_info = {
 	.name = "musb-hdrc",
-	.id = PLATFORM_DEVID_AUTO,
+	/*
+	 * Each SoC has one controller.  A fixed id keeps the UDC name stable
+	 * for userspace that selects it by name (Android's sys.usb.controller);
+	 * automatic ids shift whenever another driver registers devices first.
+	 */
+	.id = 0,
 	.dma_mask = DMA_BIT_MASK(32),
 };
 
@@ -513,6 +754,7 @@ static int mtk_musb_probe(struct platform_device *pdev)
 	struct platform_device_info pinfo;
 	struct device *dev = &pdev->dev;
 	struct device_node *np = dev->of_node;
+	bool mt6765 = of_device_is_compatible(np, "mediatek,mt6765-musb");
 	int ret;
 
 	glue = devm_kzalloc_obj(dev, *glue);
@@ -533,8 +775,12 @@ static int mtk_musb_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	glue->ops = mtk_musb_ops;
+	if (mt6765)
+		glue->ops.quirks |= MUSB_DMA_36BIT;
+
 	pdata->config = &mtk_musb_hdrc_config;
-	pdata->platform_ops = &mtk_musb_ops;
+	pdata->platform_ops = &glue->ops;
 	pdata->mode = usb_get_dr_mode(dev);
 
 	if (IS_ENABLED(CONFIG_USB_MUSB_HOST))
@@ -554,11 +800,16 @@ static int mtk_musb_probe(struct platform_device *pdev)
 	case USB_DR_MODE_OTG:
 		glue->phy_mode = PHY_MODE_USB_OTG;
 		glue->role = USB_ROLE_NONE;
+		glue->initial_otg = true;
 		break;
 	default:
 		return dev_err_probe(&pdev->dev, -EINVAL,
 				"Error 'dr_mode' property\n");
 	}
+
+	ret = mtk_musb_power_init(dev, &glue->power);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to register gadget power budget\n");
 
 	glue->phy = devm_of_phy_get_by_index(dev, np, 0);
 	if (IS_ERR(glue->phy))
@@ -585,6 +836,14 @@ static int mtk_musb_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_enable_clk;
 
+	if (mt6765) {
+		ret = device_init_wakeup(dev, true);
+		if (ret) {
+			device_init_wakeup(dev, false);
+			goto err_enable_clk;
+		}
+	}
+
 	pinfo = mtk_dev_info;
 	pinfo.parent = dev;
 	pinfo.res = pdev->resource;
@@ -593,11 +852,15 @@ static int mtk_musb_probe(struct platform_device *pdev)
 	pinfo.size_data = sizeof(*pdata);
 	pinfo.fwnode = of_fwnode_handle(np);
 	pinfo.of_node_reused = true;
+	if (of_device_is_compatible(np, "mediatek,mt6765-musb"))
+		pinfo.dma_mask = DMA_BIT_MASK(36);
 
 	glue->musb_pdev = platform_device_register_full(&pinfo);
 	if (IS_ERR(glue->musb_pdev)) {
 		ret = PTR_ERR(glue->musb_pdev);
 		dev_err(dev, "failed to register musb device: %d\n", ret);
+		if (mt6765)
+			device_init_wakeup(dev, false);
 		goto err_device_register;
 	}
 
@@ -618,8 +881,18 @@ static void mtk_musb_remove(struct platform_device *pdev)
 	struct mtk_glue *glue = platform_get_drvdata(pdev);
 	struct platform_device *usb_phy = glue->usb_phy;
 
+	if (of_device_is_compatible(pdev->dev.of_node, "mediatek,mt6765-musb"))
+		device_init_wakeup(&pdev->dev, false);
+	mtk_musb_power_stop(&glue->power);
 	platform_device_unregister(glue->musb_pdev);
 	usb_phy_generic_unregister(usb_phy);
+}
+
+static void mtk_musb_shutdown(struct platform_device *pdev)
+{
+	struct mtk_glue *glue = platform_get_drvdata(pdev);
+
+	mtk_musb_power_stop(&glue->power);
 }
 
 #ifdef CONFIG_OF
@@ -660,6 +933,7 @@ static const struct dev_pm_ops mtk_musb_pm_ops = {
 static struct platform_driver mtk_musb_driver = {
 	.probe = mtk_musb_probe,
 	.remove = mtk_musb_remove,
+	.shutdown = mtk_musb_shutdown,
 	.driver = {
 		   .name = "musb-mtk",
 		   .pm = &mtk_musb_pm_ops,
