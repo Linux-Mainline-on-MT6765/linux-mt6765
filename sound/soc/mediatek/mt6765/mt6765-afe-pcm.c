@@ -1497,8 +1497,8 @@ static const struct snd_soc_dapm_route mt6765_memif_routes[] = {
 	{"I03", NULL, "AIN Mux"},
 	{"I04", NULL, "AIN Mux"},
 
-	{"HW_GAIN1_IN_CH1", "CONNSYS_I2S_CH1", "Hostless FM DL"},
-	{"HW_GAIN1_IN_CH2", "CONNSYS_I2S_CH2", "Hostless FM DL"},
+	{"HW_GAIN1_IN_CH1", "CONNSYS_I2S_CH1 Switch", "Hostless FM DL"},
+	{"HW_GAIN1_IN_CH2", "CONNSYS_I2S_CH2 Switch", "Hostless FM DL"},
 
 	{"HW Gain 1 In Endpoint", NULL, "HW Gain 1 In"},
 	{"HW Gain 1 Out", NULL, "HW Gain 1 Out Endpoint"},
