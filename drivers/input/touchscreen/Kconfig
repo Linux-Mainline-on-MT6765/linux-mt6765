@@ -1445,4 +1445,14 @@ config TOUCHSCREEN_HIMAX_HX83102E
 	  module will be called himax_hx83102e.
 
 
+config TOUCHSCREEN_FTS8006S_SPI
+	tristate "Focaltech FT8006S SPI touchscreen"
+	depends on SPI_MASTER
+	help
+	  Minimal SPI driver for Focaltech FT8006S touch controllers.
+	  Uses the standard report path (chip ID, threaded IRQ, MT type B).
+	  Firmware upgrade, gestures and ESD check are not implemented.
+
+	  If unsure, say N.
+
 endif
