@@ -168,6 +168,19 @@ const struct clk_ops mtk_clk_gate_ops_setclr = {
 };
 EXPORT_SYMBOL_GPL(mtk_clk_gate_ops_setclr);
 
+/*
+ * Set/clear gate variant for providers whose status register may be
+ * inaccessible while their power domain is off.  Without .is_enabled, CCF
+ * reports the software enable count and never performs a status MMIO read
+ * from clk_summary or the unused-clock paths.  Consumers must hold the
+ * domain via genpd before enabling or disabling the gate.
+ */
+const struct clk_ops mtk_clk_gate_ops_setclr_no_is_enabled = {
+	.enable		= mtk_cg_enable,
+	.disable	= mtk_cg_disable,
+};
+EXPORT_SYMBOL_GPL(mtk_clk_gate_ops_setclr_no_is_enabled);
+
 const struct clk_ops mtk_clk_gate_ops_setclr_inv = {
 	.is_enabled	= mtk_cg_bit_is_set,
 	.enable		= mtk_cg_enable_inv,

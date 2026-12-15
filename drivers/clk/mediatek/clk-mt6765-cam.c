@@ -19,8 +19,16 @@ static const struct mtk_gate_regs cam_cg_regs = {
 };
 
 #define GATE_CAM(_id, _name, _parent, _shift)				\
-	GATE_MTK(_id, _name, _parent, &cam_cg_regs, _shift, &mtk_clk_gate_ops_setclr)
+	GATE_MTK_FLAGS(_id, _name, _parent, &cam_cg_regs, _shift,	\
+		       &mtk_clk_gate_ops_setclr_no_is_enabled,		\
+		       CLK_IGNORE_UNUSED)
 
+/*
+ * CAMSYS is in the CAM power domain. Its gate status register must not be
+ * read while CAM is off, so these gates use the count-only ops and keep the
+ * bootloader state until a real consumer takes a reference. Every gate user
+ * must hold CAM through genpd before enabling or disabling a gate.
+ */
 static const struct mtk_gate cam_clks[] = {
 	GATE_CAM(CLK_CAM_LARB3, "cam_larb3", "mm_ck", 0),
 	GATE_CAM(CLK_CAM_DFP_VAD, "cam_dfp_vad", "mm_ck", 1),

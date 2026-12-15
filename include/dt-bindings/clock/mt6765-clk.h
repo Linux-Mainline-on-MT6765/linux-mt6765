@@ -247,6 +247,31 @@
 #define CLK_MIPI0A_CSR_CSI_EN_0A	0
 #define CLK_MIPI0A_NR_CLK		1
 
+/* MIPI_RX_ANA_CSI0B */
+
+#define CLK_MIPI0B_CSR_CSI_EN_0B	0
+#define CLK_MIPI0B_NR_CLK		1
+
+/* MIPI_RX_ANA_CSI1A */
+
+#define CLK_MIPI1A_CSR_CSI_EN_1A	0
+#define CLK_MIPI1A_NR_CLK		1
+
+/* MIPI_RX_ANA_CSI1B */
+
+#define CLK_MIPI1B_CSR_CSI_EN_1B	0
+#define CLK_MIPI1B_NR_CLK		1
+
+/* MIPI_RX_ANA_CSI2A */
+
+#define CLK_MIPI2A_CSR_CSI_EN_2A	0
+#define CLK_MIPI2A_NR_CLK		1
+
+/* MIPI_RX_ANA_CSI2B */
+
+#define CLK_MIPI2B_CSR_CSI_EN_2B	0
+#define CLK_MIPI2B_NR_CLK		1
+
 /* MMSYS_CONFIG */
 
 #define CLK_MM_MDP_RDMA0		0
@@ -312,7 +337,6 @@
 #define CLK_CAM_NR_CLK			9
 
 /* MCUCFG */
-
 #define CLK_MCU_MP0_SEL			0
 #define CLK_MCU_MP1_SEL			1
 #define CLK_MCU_BUS_SEL			2
