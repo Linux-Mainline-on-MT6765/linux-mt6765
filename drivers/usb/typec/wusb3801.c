@@ -5,8 +5,11 @@
  * Copyright (C) 2022 Samuel Holland <samuel@sholland.org>
  */
 
+#include <linux/delay.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
+#include <linux/of.h>
+#include <linux/power_supply.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/usb/role.h>
@@ -78,7 +81,9 @@
 
 #define WUSB3801_CTRL1_SM_RESET		BIT(0)
 
-#define WUSB3801_TEST01_VENDOR_SUB_ID	(BIT(8) | BIT(6))
+#define WUSB3801_TEST01_VENDOR_SUB_ID	(BIT(7) | BIT(5))
+
+#define WUSB3801_TEST00_CC_STATUS	BIT(6)
 
 #define WUSB3801_TEST02_FORCE_ERR_RCY	BIT(8)
 
@@ -90,9 +95,17 @@ struct wusb3801 {
 	struct typec_partner	*partner;
 	struct typec_port	*port;
 	struct regmap		*regmap;
+	struct regulator	*otg_supply;
+	bool			otg_supply_deferred;
 	struct regulator	*vbus_supply;
 	struct usb_role_switch	*role_sw;
+	struct power_supply_desc	psy_desc;
+	struct power_supply	*psy;
+	unsigned int		current_max;
+	bool			psy_online;
 	unsigned int		partner_type;
+	unsigned int		vendor_sub_id;
+	unsigned int		patched_orientation;
 	enum typec_port_type	port_type;
 	enum typec_pwr_opmode	pwr_opmode;
 	bool			vbus_on;
@@ -228,11 +241,185 @@ static int wusb3801_hw_init(struct wusb3801 *wusb3801)
 			    wusb3801_map_port_type(wusb3801->port_type));
 }
 
+/*
+ * Pre-0xa0 silicon does not latch the CC line in the status register. Use the
+ * vendor test-mode sequence to tell CC1 from CC2: TEST00 bit 6 is set when the
+ * cable is connected on CC2.
+ */
+static int wusb3801_read_cc_patch(struct wusb3801 *wusb3801)
+{
+	unsigned int val;
+	int ret;
+
+	ret = regmap_write(wusb3801->regmap, WUSB3801_REG_TEST02, 0x82);
+	if (ret)
+		return ret;
+
+	msleep(100);
+
+	ret = regmap_write(wusb3801->regmap, WUSB3801_REG_TEST09, 0xc0);
+	if (ret)
+		goto restore;
+
+	msleep(100);
+
+	ret = regmap_read(wusb3801->regmap, WUSB3801_REG_TEST00, &val);
+	if (ret)
+		goto restore;
+
+	usleep_range(10000, 12000);
+
+	regmap_write(wusb3801->regmap, WUSB3801_REG_TEST09, 0x00);
+	usleep_range(10000, 12000);
+	regmap_write(wusb3801->regmap, WUSB3801_REG_TEST02, 0x80);
+	usleep_range(10000, 12000);
+	regmap_write(wusb3801->regmap, WUSB3801_REG_TEST02, 0x00);
+
+	return (val & WUSB3801_TEST00_CC_STATUS) ?
+		WUSB3801_STAT_ORIENTATION_CC2 : WUSB3801_STAT_ORIENTATION_CC1;
+
+restore:
+	regmap_write(wusb3801->regmap, WUSB3801_REG_TEST09, 0x00);
+	regmap_write(wusb3801->regmap, WUSB3801_REG_TEST02, 0x00);
+
+	return ret;
+}
+
+static int wusb3801_ensure_otg_supply(struct wusb3801 *wusb3801)
+{
+	struct regulator *reg;
+
+	if (wusb3801->otg_supply || !wusb3801->otg_supply_deferred)
+		return 0;
+
+	reg = devm_regulator_get_optional(wusb3801->dev, "otg-vbus");
+	if (IS_ERR(reg)) {
+		if (PTR_ERR(reg) == -ENODEV) {
+			wusb3801->otg_supply_deferred = false;
+			return 0;
+		}
+		return PTR_ERR(reg);
+	}
+
+	wusb3801->otg_supply = reg;
+	wusb3801->otg_supply_deferred = false;
+
+	return 0;
+}
+
+/*
+ * The charger boost must be stable before the external VBUS switch is
+ * closed, so enable the optional boost supply first and disable it last.
+ */
+static void wusb3801_vbus_enable(struct wusb3801 *wusb3801)
+{
+	struct device *dev = wusb3801->dev;
+	int ret;
+
+	if (wusb3801->vbus_on)
+		return;
+
+	ret = wusb3801_ensure_otg_supply(wusb3801);
+	if (ret) {
+		dev_warn(dev, "OTG boost supply unavailable: %d\n", ret);
+		return;
+	}
+
+	if (wusb3801->otg_supply) {
+		ret = regulator_enable(wusb3801->otg_supply);
+		if (ret) {
+			dev_warn(dev, "Failed to enable OTG boost: %d\n", ret);
+			return;
+		}
+	}
+
+	if (wusb3801->vbus_supply) {
+		ret = regulator_enable(wusb3801->vbus_supply);
+		if (ret) {
+			dev_warn(dev, "Failed to enable VBUS: %d\n", ret);
+			if (wusb3801->otg_supply)
+				regulator_disable(wusb3801->otg_supply);
+			return;
+		}
+	}
+
+	wusb3801->vbus_on = true;
+}
+
+static void wusb3801_vbus_disable(struct wusb3801 *wusb3801)
+{
+	if (!wusb3801->vbus_on)
+		return;
+
+	if (wusb3801->vbus_supply)
+		regulator_disable(wusb3801->vbus_supply);
+	if (wusb3801->otg_supply)
+		regulator_disable(wusb3801->otg_supply);
+
+	wusb3801->vbus_on = false;
+}
+
+static enum power_supply_property wusb3801_psy_props[] = {
+	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_USB_TYPE,
+	POWER_SUPPLY_PROP_CURRENT_MAX,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+	POWER_SUPPLY_PROP_SCOPE,
+};
+
+static unsigned int wusb3801_current_max(unsigned int status)
+{
+	if ((status & WUSB3801_STAT_PARTNER) != WUSB3801_STAT_PARTNER_SRC)
+		return 0;
+
+	switch (status & WUSB3801_STAT_CURRENT) {
+	case WUSB3801_STAT_CURRENT_DEFAULT:
+		return 500000;
+	case WUSB3801_STAT_CURRENT_1_5A:
+		return 1500000;
+	case WUSB3801_STAT_CURRENT_3_0A:
+		return 3000000;
+	default:
+		return 0;
+	}
+}
+
+static int wusb3801_psy_get_property(struct power_supply *psy,
+				     enum power_supply_property psp,
+				     union power_supply_propval *val)
+{
+	struct wusb3801 *wusb3801 = power_supply_get_drvdata(psy);
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_ONLINE:
+		val->intval = wusb3801->psy_online;
+		break;
+	case POWER_SUPPLY_PROP_USB_TYPE:
+		val->intval = POWER_SUPPLY_USB_TYPE_C;
+		break;
+	case POWER_SUPPLY_PROP_CURRENT_MAX:
+		val->intval = wusb3801->current_max;
+		break;
+	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+		val->intval = wusb3801->psy_online ? 5000000 : 0;
+		break;
+	case POWER_SUPPLY_PROP_SCOPE:
+		val->intval = POWER_SUPPLY_SCOPE_SYSTEM;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 static void wusb3801_hw_update(struct wusb3801 *wusb3801)
 {
 	struct typec_port *port = wusb3801->port;
 	struct device *dev = wusb3801->dev;
 	unsigned int partner_type, status;
+	unsigned int current_max;
+	bool online, changed;
 	int ret;
 
 	ret = regmap_read(wusb3801->regmap, WUSB3801_REG_STAT, &status);
@@ -243,39 +430,50 @@ static void wusb3801_hw_update(struct wusb3801 *wusb3801)
 	dev_dbg(dev, "status = 0x%02x\n", status);
 
 	partner_type = status & WUSB3801_STAT_PARTNER;
+	online = partner_type == WUSB3801_STAT_PARTNER_SRC;
+	current_max = wusb3801_current_max(status);
 
-	/* Host only while a sink (an OTG adapter) is attached; otherwise stay a device so a PC can always reach us. */
-	if (wusb3801->role_sw && !hold_role)
-		usb_role_switch_set_role(wusb3801->role_sw,
-					 partner_type == WUSB3801_STAT_PARTNER_SNK ?
-					 USB_ROLE_HOST : USB_ROLE_DEVICE);
+	if (partner_type == WUSB3801_STAT_PARTNER_STANDBY) {
+		wusb3801->patched_orientation = WUSB3801_STAT_ORIENTATION_NONE;
+	} else if ((status & WUSB3801_STAT_ORIENTATION) ==
+		   WUSB3801_STAT_ORIENTATION_NONE &&
+		   wusb3801->vendor_sub_id != WUSB3801_TEST01_VENDOR_SUB_ID) {
+		if (wusb3801->patched_orientation ==
+		    WUSB3801_STAT_ORIENTATION_NONE) {
+			unsigned int dummy;
 
-	if (hold_role) {
-		/* userspace owns VBUS */
-	} else if (partner_type == WUSB3801_STAT_PARTNER_SNK) {
-		if (!wusb3801->vbus_on) {
-			ret = regulator_enable(wusb3801->vbus_supply);
-			if (ret)
-				dev_warn(dev, "Failed to enable VBUS: %d\n", ret);
-			wusb3801->vbus_on = true;
+			ret = wusb3801_read_cc_patch(wusb3801);
+			if (ret > 0) {
+				wusb3801->patched_orientation = ret;
+				/*
+				 * Consume the interrupt that writing TEST02
+				 * may have generated.
+				 */
+				regmap_read(wusb3801->regmap,
+					    WUSB3801_REG_INT, &dummy);
+			}
 		}
-	} else {
-		if (wusb3801->vbus_on) {
-			regulator_disable(wusb3801->vbus_supply);
-			wusb3801->vbus_on = false;
-		}
+
+		status |= wusb3801->patched_orientation;
 	}
+
+	if (!hold_role && partner_type == WUSB3801_STAT_PARTNER_SNK)
+		wusb3801_vbus_enable(wusb3801);
+	else if (!hold_role)
+		wusb3801_vbus_disable(wusb3801);
 
 	if (partner_type != wusb3801->partner_type) {
 		struct typec_partner_desc desc = {};
 		enum typec_data_role data_role;
 		enum typec_role pwr_role = wusb3801_get_default_role(wusb3801);
+		enum usb_role role = USB_ROLE_DEVICE;
 
 		switch (partner_type) {
 		case WUSB3801_STAT_PARTNER_STANDBY:
 			break;
 		case WUSB3801_STAT_PARTNER_SNK:
 			pwr_role = TYPEC_SOURCE;
+			role = USB_ROLE_HOST;
 			break;
 		case WUSB3801_STAT_PARTNER_SRC:
 			pwr_role = TYPEC_SINK;
@@ -304,6 +502,13 @@ static void wusb3801_hw_update(struct wusb3801 *wusb3801)
 		typec_set_data_role(port, data_role);
 		typec_set_pwr_role(port, pwr_role);
 		typec_set_vconn_role(port, pwr_role);
+
+		if (wusb3801->role_sw && !hold_role) {
+			ret = usb_role_switch_set_role(wusb3801->role_sw, role);
+			if (ret)
+				dev_warn(dev, "Failed to set %s role: %d\n",
+					 usb_role_string(role), ret);
+		}
 	}
 
 	typec_set_pwr_opmode(wusb3801->port,
@@ -312,6 +517,13 @@ static void wusb3801_hw_update(struct wusb3801 *wusb3801)
 				: wusb3801->pwr_opmode);
 	typec_set_orientation(wusb3801->port,
 			      wusb3801_unmap_orientation(status));
+
+	changed = wusb3801->psy_online != online ||
+		  wusb3801->current_max != current_max;
+	wusb3801->psy_online = online;
+	wusb3801->current_max = current_max;
+	if (wusb3801->psy && changed)
+		power_supply_changed(wusb3801->psy);
 
 	wusb3801->partner_type = partner_type;
 }
@@ -338,12 +550,19 @@ static const struct regmap_config config = {
 	.max_register	= WUSB3801_REG_TEST12,
 };
 
+static void wusb3801_put_role_switch(void *data)
+{
+	usb_role_switch_put(data);
+}
+
 static int wusb3801_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
 	struct fwnode_handle *connector;
 	struct wusb3801 *wusb3801;
-	const char *cap_str;
+	struct power_supply_config psy_cfg = { };
+	const char *cap_str, *psy_name;
+	unsigned int test01, dummy;
 	int ret;
 
 	wusb3801 = devm_kzalloc_obj(dev, *wusb3801);
@@ -358,19 +577,59 @@ static int wusb3801_probe(struct i2c_client *client)
 	if (IS_ERR(wusb3801->regmap))
 		return PTR_ERR(wusb3801->regmap);
 
-	wusb3801->vbus_supply = devm_regulator_get(dev, "vbus");
-	if (IS_ERR(wusb3801->vbus_supply))
-		return PTR_ERR(wusb3801->vbus_supply);
-
-	/* Optional: a graph link to the USB controller ("usb-role-switch") lets us switch host/device. */
-	wusb3801->role_sw = usb_role_switch_get(dev);
-	if (IS_ERR(wusb3801->role_sw))
-		return dev_err_probe(dev, PTR_ERR(wusb3801->role_sw), "getting role switch\n");
-
 	connector = device_get_named_child_node(dev, "connector");
 	if (!connector) {
-		usb_role_switch_put(wusb3801->role_sw);
 		return -ENODEV;
+	}
+
+	/*
+	 * The standard connector binding puts vbus-supply on the connector
+	 * child. Keep accepting it on the controller node for older firmware.
+	 */
+	wusb3801->vbus_supply = devm_regulator_get_optional(dev, "vbus");
+	if (IS_ERR(wusb3801->vbus_supply) &&
+	    PTR_ERR(wusb3801->vbus_supply) == -ENODEV) {
+		struct device_node *connector_np = to_of_node(connector);
+
+		if (connector_np)
+			wusb3801->vbus_supply =
+				devm_of_regulator_get_optional(dev, connector_np,
+							       "vbus");
+	}
+	if (IS_ERR(wusb3801->vbus_supply)) {
+		if (PTR_ERR(wusb3801->vbus_supply) == -ENODEV) {
+			wusb3801->vbus_supply = NULL;
+		} else {
+			ret = PTR_ERR(wusb3801->vbus_supply);
+			dev_err_probe(dev, ret, "Failed to get vbus supply\n");
+			goto err_put_connector;
+		}
+	}
+
+	/*
+	 * The charger's OTG boost is a separate supply when the board models
+	 * the external VBUS switch as a fixed regulator. Keep it optional so
+	 * boards without a boost converter continue to work.
+	 */
+	wusb3801->otg_supply = devm_regulator_get_optional(dev, "otg-vbus");
+	if (IS_ERR(wusb3801->otg_supply)) {
+		ret = PTR_ERR(wusb3801->otg_supply);
+		if (ret == -ENODEV) {
+			wusb3801->otg_supply = NULL;
+		} else if (ret == -EPROBE_DEFER) {
+			/*
+			 * The charger providing otg-vbus-supply may consume
+			 * this port's power-supplies phandle, so resolving the
+			 * OTG-only boost during probe would deadlock both
+			 * drivers. Resolve it lazily when host VBUS is enabled.
+			 */
+			wusb3801->otg_supply = NULL;
+			wusb3801->otg_supply_deferred = true;
+		} else {
+			dev_err_probe(dev, ret,
+				      "Failed to get OTG boost supply\n");
+			goto err_put_connector;
+		}
 	}
 
 	ret = typec_get_fw_cap(&wusb3801->cap, connector);
@@ -387,10 +646,53 @@ static int wusb3801_probe(struct i2c_client *client)
 		goto err_put_connector;
 	wusb3801->pwr_opmode = ret;
 
+	/*
+	 * The connector graph may link to a USB controller role switch. The
+	 * switch is optional: controllers that do not provide one keep their
+	 * existing behaviour.
+	 */
+	wusb3801->role_sw = fwnode_usb_role_switch_get(connector);
+	if (IS_ERR(wusb3801->role_sw)) {
+		ret = PTR_ERR(wusb3801->role_sw);
+		if (ret == -EPROBE_DEFER)
+			goto err_put_connector;
+		if (ret != -ENODEV)
+			dev_warn(dev, "Failed to get USB role switch: %d\n",
+				 ret);
+		wusb3801->role_sw = NULL;
+	}
+	/* Older board descriptions place the role-switch graph on the device. */
+	if (!wusb3801->role_sw) {
+		wusb3801->role_sw = usb_role_switch_get(dev);
+		if (IS_ERR(wusb3801->role_sw)) {
+			ret = PTR_ERR(wusb3801->role_sw);
+			wusb3801->role_sw = NULL;
+			if (ret != -ENODEV)
+				goto err_put_connector;
+		}
+	}
+	if (wusb3801->role_sw) {
+		ret = devm_add_action_or_reset(dev, wusb3801_put_role_switch,
+					       wusb3801->role_sw);
+		if (ret)
+			goto err_put_connector;
+	}
+
 	/* Initialize the hardware with the devicetree settings. */
 	ret = wusb3801_hw_init(wusb3801);
 	if (ret)
 		goto err_put_connector;
+
+	/*
+	 * Pre-0xa0 silicon does not report the CC orientation in the status
+	 * register and needs the vendor test-mode sequence instead. Remember
+	 * the vendor sub-ID so the quirk is only used where it is required.
+	 */
+	ret = regmap_read(wusb3801->regmap, WUSB3801_REG_TEST01, &test01);
+	if (ret)
+		wusb3801->vendor_sub_id = WUSB3801_TEST01_VENDOR_SUB_ID;
+	else
+		wusb3801->vendor_sub_id = test01 & WUSB3801_TEST01_VENDOR_SUB_ID;
 
 	wusb3801->cap.revision		= USB_TYPEC_REV_1_2;
 	wusb3801->cap.accessory[0]	= TYPEC_ACCESSORY_AUDIO;
@@ -405,8 +707,41 @@ static int wusb3801_probe(struct i2c_client *client)
 		goto err_put_connector;
 	}
 
-	/* Initialize the port attributes from the hardware state. */
+	/*
+	 * Initialize the port attributes and the USB controller role from the
+	 * hardware state. Force the first update so the controller gets the
+	 * unattached default role too, not just later attach events.
+	 */
+	wusb3801->partner_type = ~0U;
 	wusb3801_hw_update(wusb3801);
+
+	/* Consume any stale interrupt from the bootloader. */
+	regmap_read(wusb3801->regmap, WUSB3801_REG_INT, &dummy);
+
+	psy_name = devm_kasprintf(dev, GFP_KERNEL,
+				  "wusb3801-source-psy-%s", dev_name(dev));
+	if (!psy_name) {
+		ret = -ENOMEM;
+		goto err_unregister_port;
+	}
+
+	wusb3801->psy_desc.name = psy_name;
+	wusb3801->psy_desc.type = POWER_SUPPLY_TYPE_USB;
+	wusb3801->psy_desc.usb_types = BIT(POWER_SUPPLY_USB_TYPE_C);
+	wusb3801->psy_desc.properties = wusb3801_psy_props;
+	wusb3801->psy_desc.num_properties = ARRAY_SIZE(wusb3801_psy_props);
+	wusb3801->psy_desc.get_property = wusb3801_psy_get_property;
+
+	psy_cfg.fwnode = dev_fwnode(dev);
+	psy_cfg.drv_data = wusb3801;
+
+	wusb3801->psy = devm_power_supply_register(dev, &wusb3801->psy_desc,
+						   &psy_cfg);
+	if (IS_ERR(wusb3801->psy)) {
+		ret = PTR_ERR(wusb3801->psy);
+		wusb3801->psy = NULL;
+		goto err_unregister_port;
+	}
 
 	ret = request_threaded_irq(client->irq, NULL, wusb3801_irq,
 				   IRQF_ONESHOT, dev_name(dev), wusb3801);
@@ -421,7 +756,6 @@ err_unregister_port:
 	typec_unregister_port(wusb3801->port);
 err_put_connector:
 	fwnode_handle_put(connector);
-	usb_role_switch_put(wusb3801->role_sw);
 
 	return ret;
 }
@@ -436,9 +770,7 @@ static void wusb3801_remove(struct i2c_client *client)
 		typec_unregister_partner(wusb3801->partner);
 	typec_unregister_port(wusb3801->port);
 
-	if (wusb3801->vbus_on)
-		regulator_disable(wusb3801->vbus_supply);
-	usb_role_switch_put(wusb3801->role_sw);
+	wusb3801_vbus_disable(wusb3801);
 }
 
 static const struct of_device_id wusb3801_of_match[] = {

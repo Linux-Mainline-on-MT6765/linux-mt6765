@@ -958,6 +958,13 @@ static void u2_phy_instance_set_mode(struct mtk_tphy *tphy,
 	bool vbus_low = submode & MTK_TPHY_SUBMODE_VBUS_LOW;
 	u32 tmp;
 
+	/*
+	 * Where the session signals are forced (MT6765's musb), a host or device
+	 * has one and no role has none: the controller keeps the role a session
+	 * began with until it sees one end, and with VBUS valid reported all along
+	 * it started a device session off the port's own VBUS as a drive was
+	 * plugged in. Unforced, these bits are not looked at.
+	 */
 	tmp = readl(u2_banks->com + U3P_U2PHYDTM1);
 	switch (mode) {
 	case PHY_MODE_USB_DEVICE:
