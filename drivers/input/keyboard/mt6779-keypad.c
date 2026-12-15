@@ -9,8 +9,10 @@
 #include <linux/input/matrix_keypad.h>
 #include <linux/interrupt.h>
 #include <linux/module.h>
+#include <linux/pm_wakeirq.h>
 #include <linux/property.h>
 #include <linux/platform_device.h>
+#include <linux/suspend.h>
 #include <linux/regmap.h>
 
 #define MTK_KPD_NAME		"mt6779-keypad"
@@ -31,6 +33,7 @@ struct mt6779_keypad {
 	struct regmap *regmap;
 	struct input_dev *input_dev;
 	struct clk *clk;
+	int irq;
 	u32 n_rows;
 	u32 n_cols;
 	void (*calc_row_col)(unsigned int key,
@@ -72,6 +75,8 @@ static irqreturn_t mt6779_keypad_irq_handler(int irq, void *dev_id)
 
 		key = bit_nr / 32 * 16 + bit_nr % 32;
 		keypad->calc_row_col(key, &row, &col);
+		if (row >= keypad->n_rows || col >= keypad->n_cols)
+			continue;
 
 		scancode = MATRIX_SCAN_CODE(row, col, row_shift);
 		/* 1: not pressed, 0: pressed */
@@ -194,6 +199,11 @@ static int mt6779_keypad_pdrv_probe(struct platform_device *pdev)
 	}
 
 	input_set_capability(keypad->input_dev, EV_MSC, MSC_SCAN);
+	input_set_capability(keypad->input_dev, EV_KEY, KEY_WAKEUP);
+
+	keypad->clk = devm_clk_get_enabled(&pdev->dev, "kpd");
+	if (IS_ERR(keypad->clk))
+		return PTR_ERR(keypad->clk);
 
 	keypad->clk = devm_clk_get_enabled(&pdev->dev, "kpd");
 	if (IS_ERR(keypad->clk))
@@ -225,6 +235,9 @@ static int mt6779_keypad_pdrv_probe(struct platform_device *pdev)
 		return error;
 	}
 
+	keypad->irq = irq;
+	platform_set_drvdata(pdev, keypad);
+
 	error = input_register_device(keypad->input_dev);
 	if (error) {
 		dev_err(&pdev->dev, "Failed to register device\n");
@@ -236,8 +249,42 @@ static int mt6779_keypad_pdrv_probe(struct platform_device *pdev)
 		dev_warn(&pdev->dev, "device_init_wakeup() failed: %d\n",
 			 error);
 
+	if (wakeup) {
+		error = devm_pm_set_wake_irq(&pdev->dev, irq);
+		if (error)
+			dev_warn(&pdev->dev,
+				 "failed to set up wakeup irq: %d\n", error);
+	}
+
 	return 0;
 }
+
+/*
+ * Resuming from deep sleep takes longer than a tap: the key is pressed and
+ * released again before the handler reads it, finds no change and reports
+ * nothing. The press woke the system but never reached the input layer, so
+ * the screen stayed off and it took several presses to turn it on. Report a
+ * wake key for a press that is over; one still held reports as usual.
+ */
+static int mt6779_keypad_resume(struct device *dev)
+{
+	struct mt6779_keypad *keypad = dev_get_drvdata(dev);
+	DECLARE_BITMAP(state, MTK_KPD_NUM_BITS);
+
+	if (!device_may_wakeup(dev) || pm_wakeup_irq() != keypad->irq)
+		return 0;
+	if (regmap_bulk_read(keypad->regmap, MTK_KPD_MEM, state, MTK_KPD_NUM_MEMS))
+		return 0;
+	if (!bitmap_equal(state, keypad->keymap_state, MTK_KPD_NUM_BITS))
+		return 0;
+	input_report_key(keypad->input_dev, KEY_WAKEUP, 1);
+	input_sync(keypad->input_dev);
+	input_report_key(keypad->input_dev, KEY_WAKEUP, 0);
+	input_sync(keypad->input_dev);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(mt6779_keypad_pm, NULL, mt6779_keypad_resume);
 
 static const struct of_device_id mt6779_keypad_of_match[] = {
 	{ .compatible = "mediatek,mt6779-keypad" },
@@ -251,6 +298,7 @@ static struct platform_driver mt6779_keypad_pdrv = {
 	.driver = {
 		   .name = MTK_KPD_NAME,
 		   .of_match_table = mt6779_keypad_of_match,
+		   .pm = pm_sleep_ptr(&mt6779_keypad_pm),
 	},
 };
 module_platform_driver(mt6779_keypad_pdrv);

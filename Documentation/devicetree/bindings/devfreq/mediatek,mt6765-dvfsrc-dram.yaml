@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/devfreq/mediatek,mt6765-dvfsrc-dram.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek DVFSRC DRAM frequency
+
+maintainers:
+  - AngeloGioacchino Del Regno <angelogioacchino.delregno@collabora.com>
+  - Henry Chen <henryc.chen@mediatek.com>
+
+description:
+  DRAM levels requested from the DVFSRC. This is a child of the DVFSRC node;
+  each OPP is a DVFSRC level given by opp-level.
+
+properties:
+  compatible:
+    const: mediatek,mt6765-dvfsrc-dram
+
+  operating-points-v2: true
+
+required:
+  - compatible
+  - operating-points-v2
+
+additionalProperties: false
+
+examples:
+  - |
+    dram_opp: opp-table-dram {
+        compatible = "operating-points-v2";
+
+        opp-1534000000 {
+            opp-hz = /bits/ 64 <1534000000>;
+            opp-level = <0>;
+        };
+
+        opp-2392000000 {
+            opp-hz = /bits/ 64 <2392000000>;
+            opp-level = <3>;
+        };
+
+        opp-3200000000 {
+            opp-hz = /bits/ 64 <3200000000>;
+            opp-level = <5>;
+        };
+    };
+
+    dram {
+        compatible = "mediatek,mt6765-dvfsrc-dram";
+        operating-points-v2 = <&dram_opp>;
+    };
