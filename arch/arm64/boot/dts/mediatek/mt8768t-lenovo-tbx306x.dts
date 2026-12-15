@@ -442,6 +442,11 @@ reserved-memory {
 		reg = <0x00 0xbffff000 0x00 0x1000>;
 		no-map;
 	};
+
+	md1_reserved: memory@8e000000 {
+		reg = <0x00 0x8e000000 0x00 0x08000000>;
+		no-map;
+	};
 };
 
 i2c_lcd_bias_bus: i2c-gpio-6 {
