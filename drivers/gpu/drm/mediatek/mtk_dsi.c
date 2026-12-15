@@ -1871,10 +1871,6 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 	if (dsi->driver_data->needs_runtime_pm)
 		pm_runtime_enable(dev);
 
-	ret = mipi_dsi_host_register(&dsi->host);
-	if (ret < 0)
-		return dev_err_probe(dev, ret, "Failed to register DSI host\n");
-
 	dsi->bridge.of_node = dev->of_node;
 	dsi->bridge.type = DRM_MODE_CONNECTOR_DSI;
 
