@@ -1836,12 +1836,30 @@ static int bmc150_accel_runtime_resume(struct device *dev)
 {
 	struct iio_dev *indio_dev = dev_get_drvdata(dev);
 	struct bmc150_accel_data *data = iio_priv(indio_dev);
+	unsigned int rb;
 	int ret;
 	int sleep_val;
 
 	ret = bmc150_accel_set_mode(data, BMC150_ACCEL_SLEEP_MODE_NORMAL, 0);
 	if (ret < 0)
 		return ret;
+
+	/*
+	 * The sensor needs a settling time after the wake-up write before
+	 * any further register access; a premature read aborts the wake-up
+	 * and leaves the chip suspended.  Verify the mode after the delay
+	 * and retry once if the write was lost.
+	 */
+	usleep_range(2000, 3000);
+	regmap_read(data->regmap, BMC150_ACCEL_REG_PMU_LPW, &rb);
+	if (rb & 0x80) {
+		ret = bmc150_accel_set_mode(data,
+					    BMC150_ACCEL_SLEEP_MODE_NORMAL, 0);
+		if (ret < 0)
+			return ret;
+		usleep_range(2000, 3000);
+	}
+
 	ret = bmc150_accel_fifo_set_mode(data);
 	if (ret < 0)
 		return ret;
