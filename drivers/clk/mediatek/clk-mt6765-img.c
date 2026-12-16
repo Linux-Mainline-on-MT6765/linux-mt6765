@@ -19,8 +19,16 @@ static const struct mtk_gate_regs img_cg_regs = {
 };
 
 #define GATE_IMG(_id, _name, _parent, _shift)			\
-	GATE_MTK(_id, _name, _parent, &img_cg_regs, _shift, &mtk_clk_gate_ops_setclr)
+	GATE_MTK_FLAGS(_id, _name, _parent, &img_cg_regs, _shift,	\
+		       &mtk_clk_gate_ops_setclr_no_is_enabled,		\
+		       CLK_IGNORE_UNUSED)
 
+/*
+ * IMGSYS is in the ISP power domain. Its gate status register must not be
+ * read while ISP is off, so these gates use the count-only ops and keep the
+ * bootloader state until a real consumer takes a reference. Every gate user
+ * must hold ISP through genpd before enabling or disabling a gate.
+ */
 static const struct mtk_gate img_clks[] = {
 	GATE_IMG(CLK_IMG_LARB2, "img_larb2", "mm_ck", 0),
 	GATE_IMG(CLK_IMG_DIP, "img_dip", "mm_ck", 2),

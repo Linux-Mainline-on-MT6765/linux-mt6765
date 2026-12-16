@@ -21,8 +21,16 @@ static const struct mtk_gate_regs mm_cg_regs = {
 };
 
 #define GATE_MM(_id, _name, _parent, _shift)	\
-	GATE_MTK(_id, _name, _parent, &mm_cg_regs, _shift, &mtk_clk_gate_ops_setclr)
+	GATE_MTK_FLAGS(_id, _name, _parent, &mm_cg_regs, _shift, \
+		       &mtk_clk_gate_ops_setclr_no_is_enabled, \
+		       CLK_IGNORE_UNUSED)
 
+/*
+ * MMSYS is in the DIS power domain.  Its gate status register must not be
+ * read while DIS is off, so these gates use the count-only ops and keep the
+ * bootloader state until a real consumer takes a reference.  Every gate user
+ * must hold DIS through genpd before enabling or disabling a gate.
+ */
 static const struct mtk_gate mm_clks[] = {
 	/* MM */
 	GATE_MM(CLK_MM_MDP_RDMA0, "mm_mdp_rdma0", "mm_ck", 0),
