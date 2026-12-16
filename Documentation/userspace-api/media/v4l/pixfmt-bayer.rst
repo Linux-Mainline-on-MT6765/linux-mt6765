@@ -25,6 +25,7 @@ orders. See also `the Wikipedia article on Bayer filter
     pixfmt-srggb8-pisp-comp
     pixfmt-srggb10
     pixfmt-srggb10p
+    pixfmt-srggb10-mtisp
     pixfmt-srggb10alaw8
     pixfmt-srggb10dpcm8
     pixfmt-srggb10-ipu3
