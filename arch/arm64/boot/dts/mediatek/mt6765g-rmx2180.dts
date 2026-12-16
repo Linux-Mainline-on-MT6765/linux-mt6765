@@ -1051,8 +1051,8 @@
 		sensortek,led-current-microamp = <100000>;
 		/* vendor 206A1: als_ratio = 98 */
 		sensortek,cover-transmittance-bp = <9800>;
-		/* event thresholds: rising 1500, falling 1400 (100 counts hyst.) */
-		proximity-near-level = <1500>;
+		/* event thresholds: rising 7000, falling 6500 (500 counts hyst.) */
+		proximity-near-level = <7000>;
 		status = "okay";
 	};
 };

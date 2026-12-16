@@ -35,6 +35,7 @@ struct hx_ts {
 	const char *fw_name;
 	struct delayed_work poll;
 	unsigned int dbg_data;
+	unsigned int dbg_read;
 	u8 wbuf[16];
 	u8 tx[HX_CHUNK + 6];
 };
@@ -609,11 +610,56 @@ out:
 
 static int hx_read_frame(struct hx_ts *ts, u8 *frame);
 
+static bool hx_probe_report(struct hx_ts *ts)
+{
+	u8 a[56], b[56];
+	u8 on = 1, off = 0;
+	int i, na = 0, nb = 0;
+
+	/* A: vendor sequence, burst off + 0x11=0. */
+	hx_burst(ts, false);
+	hx_bus_write(ts, 0x11, &off, 1);
+	hx_bus_read(ts, 0x30, a, sizeof(a));
+	hx_bus_write(ts, 0x11, &on, 1);
+
+	/* B: burst off, no 0x11 toggle at all. */
+	hx_burst(ts, false);
+	hx_bus_read(ts, 0x30, b, sizeof(b));
+
+	for (i = 0; i < sizeof(a); i++) {
+		na += a[i];
+		nb += b[i];
+	}
+	pr_info("hx83102d: report probe sum A %d B %d\n", na, nb);
+	return na || nb;
+}
+
+static void hx_dump_frames(struct hx_ts *ts, int count)
+{
+	u8 frame[56];
+	u16 sum;
+	int i, j;
+
+	for (i = 0; i < count; i++) {
+		if (hx_read_frame(ts, frame)) {
+			pr_info("hx83102d: frame read error\n");
+			return;
+		}
+		sum = 0;
+		for (j = 0; j < sizeof(frame); j++)
+			sum += frame[j];
+		pr_info("hx83102d: boot frame %d sum %04x count %u\n", i, sum,
+			frame[52] == 0xff ? 0 : frame[52] & 0x0f);
+		msleep(20);
+	}
+}
+
 static int hx_boot(struct hx_ts *ts)
 {
 	const struct firmware *fw;
 	u32 v = 0;
-	int ret, br;
+	int ret, i;
+	bool reported = false;
 
 	ret = request_firmware(&fw, ts->fw_name, &ts->spi->dev);
 	if (ret)
@@ -700,24 +746,42 @@ static int hx_boot(struct hx_ts *ts)
 	ret = hx_sense_on(ts);
 	pr_info("hx83102d: sense on (final) -> %d\n", ret);
 	msleep(100);
+	hx_dbg32(ts, "reload disable after final boot", 0x10007f00);
+	reported = hx_probe_report(ts);
 
-	/*
-	 * Vendor hx83102d_0f_overlay() ends with himax_sense_on_by_sys_rst().
-	 * On this board the MCU only starts reporting after this 0x18=0x55
-	 * reset variant as the last boot step.
-	 */
-	br = hx_sense_on_by_sys_rst(ts);
-	pr_info("hx83102d: sense on (final sys_rst 0x18=0x55) -> %d\n", br);
+	/* Vendor hx83102d_0f_overlay() ends with himax_sense_on_by_sys_rst().
+	 * Run it as the last boot step, unconditionally. */
+	pr_info("hx83102d: trying sense_on_by_sys_rst\n");
+	ret = hx_sense_on_by_sys_rst(ts);
+	pr_info("hx83102d: sense on (final sys_rst 0x18=0x55) -> %d\n", ret);
 	msleep(100);
-	{
-		u8 kick[56];
+	hx_dbg32(ts, "reload disable after sys_rst boot", 0x10007f00);
+	reported = hx_probe_report(ts);
+	pr_info("hx83102d: report data present: %s\n", reported ? "YES" : "NO");
 
-		/* Report-stack kick reads (0x11 toggle) as in vendor probe. */
-		hx_read_frame(ts, kick);
-		hx_read_frame(ts, kick);
-	}
-	if (!ret)
-		ret = br;
+	msleep(100);
+	hx_dbg32(ts, "sense status a8", 0x900000a8);
+	hx_dbg32(ts, "sense lock 5c", 0x9000005c);
+	hx_dbg32(ts, "reload 48", 0x90000048);
+	for (i = 0; i < 9; i++)
+		hx_dbg32(ts, "sys 90000000", 0x90000000 + 4 * i);
+	hx_dbg32(ts, "flash reload disable", 0x10007f00);
+	hx_dbg32(ts, "mode switch", 0x10007294);
+	hx_dbg32(ts, "overlay ack", 0x10007ffc);
+	hx_dbg32(ts, "rawout", 0x800204f4);
+	hx_probe_report(ts);
+	hx_dump_frames(ts, 3);
+
+	pr_info("hx83102d: retry boot via sense_on_by_sys_rst\n");
+	hx_sense_on_by_sys_rst(ts);
+	msleep(100);
+	hx_dbg32(ts, "retry a8", 0x900000a8);
+	hx_dbg32(ts, "retry 5c", 0x9000005c);
+	hx_dbg32(ts, "retry 48", 0x90000048);
+	hx_dbg32(ts, "retry 18", 0x90000018);
+	hx_probe_report(ts);
+	hx_dump_frames(ts, 3);
+	ret = 0;
 out:
 	release_firmware(fw);
 	return ret;
@@ -725,11 +789,16 @@ out:
 
 static int hx_read_frame(struct hx_ts *ts, u8 *frame)
 {
-	u8 cmd = 0;
+	u8 cmd = 0, b13 = 0, b0d = 0;
 	int ret;
 
-	/* Vendor himax_read_event_stack(): burst off, 0x11=0, read 0x30. */
+	/* Vendor himax_read_event_stack(): burst off, read 0x30, burst on. */
 	ret = hx_burst(ts, false);
+	if (!ts->dbg_read++) {
+		hx_bus_read(ts, 0x13, &b13, 1);
+		hx_bus_read(ts, 0x0d, &b0d, 1);
+		pr_info("hx83102d: pre-report burst 13=%02x 0d=%02x\n", b13, b0d);
+	}
 	if (!ret)
 		ret = hx_bus_write(ts, 0x11, &cmd, 1);
 	if (!ret)
@@ -875,6 +944,7 @@ static int hx_resume(struct device *dev)
 
 	if (!ret) {
 		ts->dbg_data = 0;
+		ts->dbg_read = 0;
 		schedule_delayed_work(&ts->poll, msecs_to_jiffies(8));
 	}
 	return ret;

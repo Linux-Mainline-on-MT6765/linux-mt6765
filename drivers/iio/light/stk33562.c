@@ -96,8 +96,8 @@
 #define STK33562_LED_UA_DEF		100000
 #define STK33562_PS_THD_MAX		0xffff
 /* Fallback thresholds when the DT sets no proximity-near-level */
-#define STK33562_NEAR_LEVEL_DEF		1500
-#define STK33562_PS_HYST_DEF		100
+#define STK33562_NEAR_LEVEL_DEF		7000
+#define STK33562_PS_HYST_DEF		500
 
 /*
  * Lux per count at ALS gain x1, 25 ms, AGCTRL x1 and a bare sensor, in
