@@ -19,11 +19,13 @@ description: |
   - Regulator
   - RTC
   - Keys
+  - Fuel gauge
 
-  It is interfaced to host controller using SPI interface by a proprietary hardware
-  called PMIC wrapper or pwrap. This MFD is a child device of pwrap.
-  See the following for pwrap node definitions:
-  Documentation/devicetree/bindings/soc/mediatek/mediatek,pwrap.yaml
+  It is interfaced to host controller using SPI interface by a
+  proprietary hardware called PMIC wrapper or pwrap. This MFD is a
+  child device of pwrap.
+  See Documentation/devicetree/bindings/soc/mediatek/pwrap.yaml
+  for the pwrap node definitions.
 
 properties:
   compatible:
@@ -69,9 +71,33 @@ properties:
     description:
       MT6357 auxiliary ADC.
 
+  fuel-gauge:
+    type: object
+    $ref: /schemas/power/supply/mediatek,mt6357-fuel-gauge.yaml#
+    unevaluatedProperties: false
+    description:
+      MT6357 current sense and coulomb counter.
+
+  mt6357-sound:
+    type: object
+    additionalProperties: false
+    description:
+      MT6357 PMIC audio codec.  The codec driver is a platform device
+      created by the MT6357 MFD cell.
+    properties:
+      compatible:
+        const: mediatek,mt6357-sound
+      vaud28-supply:
+        description:
+          Supply used by the MT6357 audio codec (VAUD28).
+    required:
+      - compatible
+
   rtc:
     type: object
-    $ref: /schemas/rtc/rtc.yaml#
+    allOf:
+      - $ref: /schemas/rtc/rtc.yaml#
+      - $ref: /schemas/power/reset/reboot-mode.yaml#
     unevaluatedProperties: false
     description:
       MT6357 Real Time Clock.
