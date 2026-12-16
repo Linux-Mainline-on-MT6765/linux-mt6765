@@ -584,6 +584,18 @@ config STK3310
 	  Choosing M will build the driver as a module. If so, the module
 	  will be called stk3310.
 
+config STK33562
+	tristate "Sensortek STK33562/STK33502 ALS and proximity sensor"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Say yes here to get support for the Sensortek STK33562 ambient light
+	  and proximity sensor. The STK33502, STK33512 and STK33519 parts of
+	  the same STK3A5x family report the same product ID and register map.
+
+	  Choosing M will build the driver as a module. If so, the module
+	  will be called stk33562.
+
 config ST_UVIS25
 	tristate "STMicroelectronics UVIS25 sensor driver"
 	depends on (I2C || SPI)
