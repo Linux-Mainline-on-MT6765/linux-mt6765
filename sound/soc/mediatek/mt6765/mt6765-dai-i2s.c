@@ -524,8 +524,11 @@ static int mt6765_dai_i2s_startup(struct snd_pcm_substream *substream,
 		(substream->stream == SNDRV_PCM_STREAM_CAPTURE) &&
 		((be->fmt_mode & SND_SOC_DAIFMT_MASTER_MASK) ==
 		SND_SOC_DAIFMT_CBP_CFP);
+	int ret;
 
-	mt6765_afe_enable_main_clk(afe);
+	ret = mt6765_afe_enable_main_clk(afe);
+	if (ret)
+		return ret;
 
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
 		clk_prepare_enable(afe_priv->clocks[i2s_data->clk_id_out]);
@@ -572,6 +575,15 @@ static void mt6765_dai_i2s_shutdown(struct snd_pcm_substream *substream,
 			be->prepared[SNDRV_PCM_STREAM_CAPTURE] = false;
 	}
 
+	mutex_lock(&afe_priv->asrc_lock);
+	if (i2s_in_slave && afe_priv->asrc_owner == MT6765_ASRC_I2S &&
+	    afe_priv->asrc_substream == substream) {
+		mt6765_afe_set_2nd_i2s_asrc_enable(afe, false);
+		afe_priv->asrc_owner = MT6765_ASRC_NONE;
+		afe_priv->asrc_substream = NULL;
+	}
+	mutex_unlock(&afe_priv->asrc_lock);
+
 	if (reset_i2s_out_change)
 		mt6765_afe_disable_clk(afe,
 				       afe_priv->clocks[i2s_data->clk_id_out]);
@@ -614,15 +626,22 @@ static int mt6765_dai_i2s_prepare(struct snd_pcm_substream *substream,
 	if (apply_i2s_in_change) {
 		if ((be->fmt_mode & SND_SOC_DAIFMT_MASTER_MASK)
 		    == SND_SOC_DAIFMT_CBP_CFP) {
+			ret = mt6765_asrc_claim(afe_priv, MT6765_ASRC_I2S, substream);
+			if (ret)
+				return ret;
 			ret = mt6765_afe_set_2nd_i2s_asrc(afe, 32000, rate,
 							  (unsigned int)bit_width,
 							  0, 0, 1);
-			if (ret < 0)
+			if (ret < 0) {
+				mt6765_asrc_release(afe_priv, MT6765_ASRC_I2S, substream);
 				return ret;
+			}
 		}
 		ret = mt6765_dai_set_config(afe, i2s_data, true, rate, bit_width);
-		if (ret)
+		if (ret) {
+			mt6765_asrc_release(afe_priv, MT6765_ASRC_I2S, substream);
 			return ret;
+		}
 	}
 
 	if (rate % 8000)

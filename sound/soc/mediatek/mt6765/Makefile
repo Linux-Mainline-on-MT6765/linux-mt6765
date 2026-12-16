@@ -5,6 +5,7 @@ snd-soc-mt6765-pcm-y := \
 	mt6765-afe-clk.o \
 	mt6765-afe-pcm.o \
 	mt6765-dai-adda.o \
+	mt6765-dai-connsys.o \
 	mt6765-dai-dmic.o \
 	mt6765-dai-i2s.o \
 	mt6765-dai-pcm.o

@@ -24,7 +24,6 @@
 
 #define AFE_BASE_END_OFFSET 8
 
-static unsigned int mCM2Input;
 
 static const unsigned int mt6765_afe_backup_list[] = {
 	AUDIO_TOP_CON0,
@@ -517,7 +516,13 @@ static int mt6765_afe_fe_startup(struct snd_pcm_substream *substream,
 	if (ret < 0)
 		dev_err(afe->dev, "snd_pcm_hw_constraint_integer failed\n");
 
-	mt6765_afe_enable_main_clk(afe);
+	if (ret < 0) {
+		memif->substream = NULL;
+		return ret;
+	}
+	ret = mt6765_afe_enable_main_clk(afe);
+	if (ret)
+		memif->substream = NULL;
 	return ret;
 }
 
@@ -764,8 +769,7 @@ static int mt6765_afe_hw_gain1_startup(struct snd_pcm_substream *substream,
 {
 	struct mtk_base_afe *afe = snd_soc_dai_get_drvdata(dai);
 
-	mt6765_afe_enable_main_clk(afe);
-	return 0;
+	return mt6765_afe_enable_main_clk(afe);
 }
 
 static void mt6765_afe_hw_gain1_shutdown(struct snd_pcm_substream *substream,
@@ -1038,6 +1042,7 @@ static const struct snd_kcontrol_new mt6765_afe_o04_mix[] = {
 };
 
 static const struct snd_kcontrol_new mt6765_afe_o05_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("CONNSYS_I2S_CH1 Switch", AFE_CONN5_1, 2, 1, 0),
 	SOC_DAPM_SINGLE_AUTODISABLE("I00 Switch", AFE_CONN5, 0, 1, 0),
 	SOC_DAPM_SINGLE_AUTODISABLE("I03 Switch", AFE_CONN5, 3, 1, 0),
 	SOC_DAPM_SINGLE_AUTODISABLE("I05 Switch", AFE_CONN5, 5, 1, 0),
@@ -1052,6 +1057,7 @@ static const struct snd_kcontrol_new mt6765_afe_o05_mix[] = {
 };
 
 static const struct snd_kcontrol_new mt6765_afe_o06_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("CONNSYS_I2S_CH2 Switch", AFE_CONN6_1, 3, 1, 0),
 	SOC_DAPM_SINGLE_AUTODISABLE("I01 Switch", AFE_CONN6, 1, 1, 0),
 	SOC_DAPM_SINGLE_AUTODISABLE("I04 Switch", AFE_CONN6, 4, 1, 0),
 	SOC_DAPM_SINGLE_AUTODISABLE("I06 Switch", AFE_CONN6, 6, 1, 0),
@@ -1251,7 +1257,11 @@ static const struct snd_kcontrol_new mtk_hw_gain1_in_ch2_mix[] = {
 static int mt6765_afe_cm2_io_input_mux_get(struct snd_kcontrol *kcontrol,
 					   struct snd_ctl_elem_value *ucontrol)
 {
-	ucontrol->value.integer.value[0] = mCM2Input;
+	struct snd_soc_component *comp = snd_kcontrol_chip(kcontrol);
+	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(comp);
+	struct mt6765_afe_private *priv = afe->platform_priv;
+
+	ucontrol->value.enumerated.item[0] = priv->cm2_mux_input;
 
 	return 0;
 }
@@ -1259,18 +1269,17 @@ static int mt6765_afe_cm2_io_input_mux_get(struct snd_kcontrol *kcontrol,
 static int mt6765_afe_cm2_io_input_mux_put(struct snd_kcontrol *kcontrol,
 					   struct snd_ctl_elem_value *ucontrol)
 {
-	struct snd_soc_dapm_context *dapm = snd_soc_dapm_kcontrol_to_dapm(kcontrol);
-	struct snd_soc_component *comp = snd_soc_dapm_to_component(dapm);
+	struct snd_soc_component *comp = snd_kcontrol_chip(kcontrol);
 	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(comp);
 	struct mt6765_afe_private *afe_priv = afe->platform_priv;
-	int ret;
+	unsigned int input = ucontrol->value.enumerated.item[0];
 
-	mCM2Input = ucontrol->value.enumerated.item[0];
-
-	afe_priv->cm2_mux_input = mCM2Input;
-	ret = snd_soc_dapm_put_enum_double(kcontrol, ucontrol);
-
-	return ret;
+	if (input >= 4)
+		return -EINVAL;
+	if (afe_priv->cm2_mux_input == input)
+		return 0;
+	afe_priv->cm2_mux_input = input;
+	return 1;
 }
 
 static const char * const fmhwgain_text[] = {
@@ -1304,10 +1313,11 @@ static const struct snd_kcontrol_new ain_mux =
 static const struct snd_kcontrol_new vul2_in_input_mux =
 	SOC_DAPM_ENUM("VUL2 Input", vul2_in_input_enum);
 
-static const struct snd_kcontrol_new mt6765_afe_cm2_mux_input_mux =
-	SOC_DAPM_ENUM_EXT("CM2_MUX Source", mt6765_afe_cm2_mux_input_enum,
-			  mt6765_afe_cm2_io_input_mux_get,
-			  mt6765_afe_cm2_io_input_mux_put);
+static const struct snd_kcontrol_new mt6765_memif_controls[] = {
+	SOC_ENUM_EXT("CM2_Mux_IO Input Mux", mt6765_afe_cm2_mux_input_enum,
+		     mt6765_afe_cm2_io_input_mux_get,
+		     mt6765_afe_cm2_io_input_mux_put),
+};
 
 static const struct snd_soc_dapm_widget mt6765_memif_widgets[] = {
 	/* inter-connections */
@@ -1436,9 +1446,6 @@ static const struct snd_soc_dapm_widget mt6765_memif_widgets[] = {
 
 	SND_SOC_DAPM_INPUT("DL Source"),
 
-	SND_SOC_DAPM_MUX("CM2_Mux_IO Input Mux", SND_SOC_NOPM, 0, 0,
-			 &mt6765_afe_cm2_mux_input_mux),
-
 	SND_SOC_DAPM_MUX("AIN Mux", SND_SOC_NOPM, 0, 0, &ain_mux),
 	SND_SOC_DAPM_MUX("VUL2 Input Mux", SND_SOC_NOPM, 0, 0,
 			 &vul2_in_input_mux),
@@ -1477,6 +1484,8 @@ static const struct snd_soc_dapm_route mt6765_memif_routes[] = {
 	{"O08", "I08 Switch", "I08"},
 
 	/* uplink */
+	{"O05", "CONNSYS_I2S_CH1 Switch", "Connsys I2S"},
+	{"O06", "CONNSYS_I2S_CH2 Switch", "Connsys I2S"},
 	{"AWB", NULL, "O05"},
 	{"AWB", NULL, "O06"},
 	{"VUL", NULL, "O09"},
@@ -1488,8 +1497,8 @@ static const struct snd_soc_dapm_route mt6765_memif_routes[] = {
 	{"I03", NULL, "AIN Mux"},
 	{"I04", NULL, "AIN Mux"},
 
-	{"HW_GAIN1_IN_CH1", "CONNSYS_I2S_CH1", "Hostless FM DL"},
-	{"HW_GAIN1_IN_CH2", "CONNSYS_I2S_CH2", "Hostless FM DL"},
+	{"HW_GAIN1_IN_CH1", "CONNSYS_I2S_CH1 Switch", "Hostless FM DL"},
+	{"HW_GAIN1_IN_CH2", "CONNSYS_I2S_CH2 Switch", "Hostless FM DL"},
 
 	{"HW Gain 1 In Endpoint", NULL, "HW Gain 1 In"},
 	{"HW Gain 1 Out", NULL, "HW Gain 1 Out Endpoint"},
@@ -1551,9 +1560,6 @@ static const struct snd_soc_dapm_route mt6765_memif_routes[] = {
 	{"O12", "I19 Switch", "I19"},
 	{"O11", "I20 Switch", "I20"},
 	{"O12", "I21 Switch", "I21"},
-
-	/* CM2_Mux*/
-	{"CM2_Mux IO", NULL, "CM2_Mux_IO Input Mux"},
 
 	/* VUL2 */
 	{"VUL2", NULL, "VUL2 Input Mux"},
@@ -1987,14 +1993,11 @@ static int mt6765_afe_suspend(struct device *dev)
 {
 	struct mtk_base_afe *afe = dev_get_drvdata(dev);
 	struct regmap *regmap = afe->regmap;
-	int i;
+	int i, ret;
 
-	mt6765_afe_enable_main_clk(afe);
-
-	if (!afe->reg_back_up)
-		afe->reg_back_up =
-			devm_kcalloc(dev, afe->reg_back_up_list_num,
-				     sizeof(unsigned int), GFP_KERNEL);
+	ret = mt6765_afe_enable_main_clk(afe);
+	if (ret)
+		return ret;
 
 	for (i = 0; i < afe->reg_back_up_list_num; i++)
 		regmap_read(regmap, afe->reg_back_up_list[i],
@@ -2008,17 +2011,26 @@ static int mt6765_afe_suspend(struct device *dev)
 static int mt6765_afe_resume(struct device *dev)
 {
 	struct mtk_base_afe *afe = dev_get_drvdata(dev);
+	struct mt6765_afe_private *afe_priv = afe->platform_priv;
 	struct regmap *regmap = afe->regmap;
-	int i = 0;
+	int i, ret;
 
 	if (!afe->reg_back_up)
 		return 0;
 
-	mt6765_afe_enable_main_clk(afe);
+	ret = mt6765_afe_enable_main_clk(afe);
+	if (ret)
+		return ret;
 
-	for (i = 0; i < afe->reg_back_up_list_num; i++)
-		regmap_write(regmap, afe->reg_back_up_list[i],
-			     afe->reg_back_up[i]);
+	for (i = 0; i < afe->reg_back_up_list_num; i++) {
+		if (afe->reg_back_up_list[i] == AUDIO_TOP_CON0 &&
+		    afe_priv->clocks[MT6765_CLK_AUD_AFE])
+			regmap_update_bits(regmap, AUDIO_TOP_CON0,
+					   ~AUD_TCON0_PDN_AFE, afe->reg_back_up[i]);
+		else
+			regmap_write(regmap, afe->reg_back_up_list[i],
+				     afe->reg_back_up[i]);
+	}
 
 	mt6765_afe_disable_main_clk(afe);
 
@@ -2028,11 +2040,15 @@ static int mt6765_afe_resume(struct device *dev)
 static int mt6765_afe_dev_runtime_suspend(struct device *dev)
 {
 	struct mtk_base_afe *afe = dev_get_drvdata(dev);
+	int ret;
 
 	if (pm_runtime_status_suspended(dev) || afe->suspended)
 		return 0;
 
-	mt6765_afe_suspend(dev);
+	ret = mt6765_afe_suspend(dev);
+
+	if (ret)
+		return ret;
 	afe->suspended = true;
 	return 0;
 }
@@ -2040,11 +2056,15 @@ static int mt6765_afe_dev_runtime_suspend(struct device *dev)
 static int mt6765_afe_dev_runtime_resume(struct device *dev)
 {
 	struct mtk_base_afe *afe = dev_get_drvdata(dev);
+	int ret;
 
 	if (pm_runtime_status_suspended(dev) || !afe->suspended)
 		return 0;
 
-	mt6765_afe_resume(dev);
+	ret = mt6765_afe_resume(dev);
+
+	if (ret)
+		return ret;
 	afe->suspended = false;
 	return 0;
 }
@@ -2052,6 +2072,7 @@ static int mt6765_afe_dev_runtime_resume(struct device *dev)
 static int mt6765_afe_init_registers(struct mtk_base_afe *afe)
 {
 	size_t i;
+	int ret;
 
 	static struct {
 		unsigned int reg;
@@ -2062,7 +2083,9 @@ static int mt6765_afe_init_registers(struct mtk_base_afe *afe)
 		{ AFE_CONN_24BIT_1, GENMASK(21, 0), GENMASK(21, 0) },
 	};
 
-	mt6765_afe_enable_main_clk(afe);
+	ret = mt6765_afe_enable_main_clk(afe);
+	if (ret)
+		return ret;
 
 	for (i = 0; i < ARRAY_SIZE(init_regs); i++)
 		regmap_update_bits(afe->regmap, init_regs[i].reg,
@@ -2085,6 +2108,8 @@ static int mt6765_dai_memif_register(struct mtk_base_afe *afe)
 
 	dai->dai_drivers = mt6765_memif_dai_driver;
 	dai->num_dai_drivers = ARRAY_SIZE(mt6765_memif_dai_driver);
+	dai->controls = mt6765_memif_controls;
+	dai->num_controls = ARRAY_SIZE(mt6765_memif_controls);
 
 	dai->dapm_widgets = mt6765_memif_widgets;
 	dai->num_dapm_widgets = ARRAY_SIZE(mt6765_memif_widgets);
@@ -2095,6 +2120,7 @@ static int mt6765_dai_memif_register(struct mtk_base_afe *afe)
 
 typedef int (*dai_register_cb)(struct mtk_base_afe *);
 static const dai_register_cb dai_register_cbs[] = {
+	mt6765_dai_connsys_register,
 	mt6765_dai_pcm_register,
 	mt6765_dai_i2s_register,
 	mt6765_dai_adda_register,
@@ -2127,6 +2153,7 @@ static int mt6765_afe_pcm_dev_probe(struct platform_device *pdev)
 
 	spin_lock_init(&afe_priv->afe_ctrl_lock);
 	mutex_init(&afe_priv->afe_clk_mutex);
+	mutex_init(&afe_priv->asrc_lock);
 
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	afe->base_addr = devm_ioremap_resource(&pdev->dev, res);
@@ -2221,14 +2248,21 @@ static int mt6765_afe_pcm_dev_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	pm_runtime_get_sync(&pdev->dev);
 	afe->reg_back_up_list = mt6765_afe_backup_list;
 	afe->reg_back_up_list_num = ARRAY_SIZE(mt6765_afe_backup_list);
+	afe->reg_back_up = devm_kcalloc(dev, afe->reg_back_up_list_num,
+					sizeof(*afe->reg_back_up), GFP_KERNEL);
+	if (!afe->reg_back_up)
+		return -ENOMEM;
 	afe->runtime_resume = mt6765_afe_runtime_resume;
 	afe->runtime_suspend = mt6765_afe_runtime_suspend;
 
-	/* open afe pdn for dapm read/write audio register */
-	mt6765_afe_enable_top_cg(afe, MT6765_TOP_CG_AFE);
+	ret = pm_runtime_resume_and_get(&pdev->dev);
+	if (ret < 0)
+		return ret;
+	ret = mt6765_afe_enable_main_clk(afe);
+	if (ret)
+		goto put_runtime_pm;
 
 	/* Set 26m parent clk */
 	mt6765_afe_set_clk_parent(afe,
@@ -2241,20 +2275,21 @@ static int mt6765_afe_pcm_dev_probe(struct platform_device *pdev)
 					      afe->num_dai_drivers);
 	if (ret) {
 		dev_warn(dev, "err_platform\n");
-		return ret;
+		goto disable_main_clk;
 	}
 
-	mt6765_afe_init_registers(afe);
-
-	return 0;
+	ret = mt6765_afe_init_registers(afe);
+disable_main_clk:
+	mt6765_afe_disable_main_clk(afe);
+put_runtime_pm:
+	i = pm_runtime_put_sync(&pdev->dev);
+	if (!ret && i < 0)
+		ret = i;
+	return ret;
 }
 
 static void mt6765_afe_pcm_dev_remove(struct platform_device *pdev)
 {
-	struct mtk_base_afe *afe = platform_get_drvdata(pdev);
-
-	mt6765_afe_disable_top_cg(afe, MT6765_TOP_CG_AFE);
-
 	if (!pm_runtime_status_suspended(&pdev->dev))
 		mt6765_afe_runtime_suspend(&pdev->dev);
 }
