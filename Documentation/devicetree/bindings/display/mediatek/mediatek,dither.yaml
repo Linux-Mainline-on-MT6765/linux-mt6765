@@ -26,6 +26,7 @@ properties:
           - mediatek,mt8183-disp-dither
       - items:
           - enum:
+              - mediatek,mt6765-disp-dither
               - mediatek,mt8167-disp-dither
               - mediatek,mt8186-disp-dither
               - mediatek,mt8188-disp-dither
@@ -38,6 +39,9 @@ properties:
     maxItems: 1
 
   interrupts:
+    maxItems: 1
+
+  resets:
     maxItems: 1
 
   power-domains:
