@@ -351,6 +351,16 @@ config BACKLIGHT_RT4831
 	  It's commonly used to drive the display WLED. There're four channels
 	  inisde, and each channel can provide up to 30mA current.
 
+config BACKLIGHT_SGM37604A
+	tristate "SGMicro SGM37604A backlight driver"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Say Y here to enable the SGM37604A I2C backlight driver.  The
+	  SGM37604A drives up to four white LED strings and exposes a
+	  12-bit brightness control.  It registers a standard backlight
+	  device for the panel.
+
 config BACKLIGHT_SAHARA
 	tristate "Tabletkiosk Sahara Touch-iT Backlight Driver"
 	depends on X86
