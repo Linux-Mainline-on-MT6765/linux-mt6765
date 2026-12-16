@@ -1517,7 +1517,7 @@ static struct mtk_pin_desc mtk_pins_mt6765[] = {
 	),
 	MTK_PIN(
 		152, "GPIO152",
-		MTK_EINT_FUNCTION(0, NO_EINT_SUPPORT),
+		MTK_EINT_FUNCTION(0, 152),
 		DRV_GRP4,
 		MTK_FUNCTION(0, "GPIO152"),
 		MTK_FUNCTION(1, "PWM2"),
