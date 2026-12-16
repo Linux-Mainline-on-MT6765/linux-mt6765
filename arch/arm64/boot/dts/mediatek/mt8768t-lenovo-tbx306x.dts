@@ -51,46 +51,6 @@ chosen {
 		reg = <0x0 0x40000000 0x0 0x80000000>;
 	};
 
-	/* CONSYS hardware startup + ROM patch; WMT/STP still lives in userspace. */
-	consys: consys@18002000 {
-		compatible = "mediatek,mt6765-consys";
-		#address-cells = <2>;
-		#size-cells = <2>;
-
-		/* Index order matches out/09-registers.md and vendor LK DTB. */
-		reg = <0 0x18002000 0 0x1000>,	/* 0: mcu */
-		      <0 0x10007000 0 0x100>,	/* 1: ap_rgu */
-		      <0 0x10001000 0 0x1000>,	/* 2: topckgen */
-		      <0 0x10006000 0 0x1000>,	/* 3: spm */
-		      <0 0x18007000 0 0x1000>,	/* 4: hif_on */
-		      <0 0x180b1000 0 0x1000>,	/* 5: top_misc_off */
-		      <0 0x180a3000 0 0x1000>,	/* 6: cfg_on */
-		      <0 0 0 0>,			/* 7: unused */
-		      <0 0x180c1000 0 0x1000>,	/* 8: top_misc_on */
-		      <0 0x18004000 0 0x1000>,	/* 9: pdma */
-		      <0 0 0 0>,			/* 10: unused */
-		      <0 0 0 0>,			/* 11: unused */
-		      <0 0x1020e000 0 0x1000>;	/* 12: infracfg */
-
-		/* IRQ numbers from the vendor LK DTB (repack/dtb). */
-		interrupts = <GIC_SPI 267 IRQ_TYPE_EDGE_RISING>,
-			     <GIC_SPI 269 IRQ_TYPE_EDGE_RISING>,
-			     <GIC_SPI 270 IRQ_TYPE_LEVEL_HIGH>;
-		memory-region = <&consys_mem>;
-		power-domains = <&spm MT6765_POWER_DOMAIN_CONN>;
-
-		/*
-		 * No in-tree clock provider exposes SCPSYS "conn", so the driver
-		 * continues without a "conn" clock (devm_clk_get() == -ENOENT).
-		 */
-		vcn18-supply = <&mt6357_vcn18_reg>;
-		vcn28-supply = <&mt6357_vcn28_reg>;
-		vcn33_bt-supply = <&mt6357_vcn33_bt_reg>;
-
-		mediatek,adie-pinmux-base = /bits/ 64 <0x10005000>;
-		mediatek,adie-drv-base = /bits/ 64 <0x10002c00>;
-	};
-
 	/* [CODE] Same reg/IRQ layout as the stock vendor DTB (repack/dts).
 	 * Clock IDs below are mainline infracfg indices, not vendor indices.
 	 */
@@ -251,7 +211,7 @@ chosen {
 		wifi_wmt@4 {
 			reg = <4>;
 			compatible = "stp-client,wifi";
-			consys = <&consys>;
+			consys = <&tb_consys>;
 		};
 
 		/* Keep a raw client on the vendor LPBK channel for testing. */
@@ -269,6 +229,7 @@ chosen {
 	stp_hub_bt {
 		compatible = "stp-hub";
 		stp-host = <&btif>;
+		depends-on = <&tb_consys>;
 		#address-cells = <1>;
 		#size-cells = <0>;
 
@@ -291,12 +252,12 @@ chosen {
 	};
 
 	/* Wi-Fi AXI device inside CONSYS; gen4m driver binds to this. */
-	wifi@18000000 {
-		compatible = "mediatek,wifi";
-		reg = <0 0x18000000 0 0x100000>;
-		interrupts = <GIC_SPI 268 IRQ_TYPE_LEVEL_LOW>;
-		memory-region = <&wifi_mem>;
-	};
+	//wifi@18000000 {
+	//	compatible = "mediatek,wifi";
+	//	reg = <0 0x18000000 0 0x100000>;
+	//	interrupts = <GIC_SPI 268 IRQ_TYPE_LEVEL_LOW>;
+	//	memory-region = <&wifi_mem>;
+	//};
 
 	/*
 	 * Legacy MTK modem (ECCCI / CCCI).  Reg/interrupt layout is copied
@@ -687,6 +648,20 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 			opp-microvolt = <1118750>;
 		};
 	};
+};
+
+&tb_consys {
+	status = "okay";
+	memory-region = <&consys_mem>;
+	vcn18-supply = <&mt6357_vcn18_reg>;
+	vcn28-supply = <&mt6357_vcn28_reg>;
+	vcn33-wifi-supply = <&mt6357_vcn33_wifi_reg>;
+	vcn33_bt-supply = <&mt6357_vcn33_bt_reg>;
+};
+
+&tb_wifi {
+	status = "okay";
+	memory-region = <&wifi_mem>;
 };
 
 /* CPU clock source muxes (CKDIV1_CFG) for mediatek-cpufreq. */
