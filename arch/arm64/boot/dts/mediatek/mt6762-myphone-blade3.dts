@@ -46,11 +46,75 @@
 		reg = <0x0 0x40000000 0x1 0x0>;
 	};
 
+	consys: consys@18002000 {
+		compatible = "mediatek,mt6765-consys";
+		#address-cells = <2>;
+		#size-cells = <2>;
+
+		/* Index order matches out/09-registers.md and vendor LK DTB. */
+		reg = <0 0x18002000 0 0x1000>,	/* 0: mcu */
+		      <0 0x10007000 0 0x100>,	/* 1: ap_rgu */
+		      <0 0x10001000 0 0x1000>,	/* 2: topckgen */
+		      <0 0x10006000 0 0x1000>,	/* 3: spm */
+		      <0 0x18007000 0 0x1000>,	/* 4: hif_on */
+		      <0 0x180b1000 0 0x1000>,	/* 5: top_misc_off */
+		      <0 0x180a3000 0 0x1000>,	/* 6: cfg_on */
+		      <0 0 0 0>,			/* 7: unused */
+		      <0 0x180c1000 0 0x1000>,	/* 8: top_misc_on */
+		      <0 0x18004000 0 0x1000>,	/* 9: pdma */
+		      <0 0 0 0>,			/* 10: unused */
+		      <0 0 0 0>,			/* 11: unused */
+		      <0 0x1020e000 0 0x1000>;	/* 12: infracfg */
+
+		/* IRQ numbers from the vendor LK DTB (repack/dtb). */
+		interrupts = <GIC_SPI 267 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 269 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 270 IRQ_TYPE_LEVEL_HIGH>;
+		memory-region = <&consys_mem>;
+		power-domains = <&spm MT6765_POWER_DOMAIN_CONN>;
+
+		/*
+		 * No in-tree clock provider exposes SCPSYS "conn", so the driver
+		 * continues without a "conn" clock (devm_clk_get() == -ENOENT).
+		 */
+		vcn18-supply = <&mt6357_vcn18_reg>;
+		vcn28-supply = <&mt6357_vcn28_reg>;
+		vcn33_bt-supply = <&mt6357_vcn33_bt_reg>;
+
+		mediatek,adie-pinmux-base = /bits/ 64 <0x10005000>;
+		mediatek,adie-drv-base = /bits/ 64 <0x10002c00>;
+	};
+
+	btif: btif@1100c000 {
+		compatible = "mediatek,btif";
+		reg = <0 0x1100c000 0 0x1000>,
+		      <0 0x11000880 0 0x80>,
+		      <0 0x11000900 0 0x80>;
+		interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 132 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 133 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&infracfg CLK_IFR_BTIF>, <&infracfg CLK_IFR_AP_DMA>;
+		clock-names = "btifc", "apdmac";
+	};
+
+	stp_loopback: stp {
+		compatible = "stp-host,loopback";
+	};
+
 	reserved-memory {
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
 
+		consys_mem: memory@50000000 {
+			reg = <0x00 0x50000000 0x00 0x400000>;
+			no-map;
+		};
+
+		wifi_mem: memory@50800000 {
+			reg = <0x00 0x50800000 0x00 0x300000>;
+			no-map;
+		};
 		ram_console: memory@47c80000 {
 			reg = <0x0 0x47c80000 0x0 0x10000>;
 			no-map;
@@ -136,6 +200,7 @@
 			reg = <0x1 0x3ffff000 0x0 0x1000>;
 			no-map;
 		};
+
 	};
 	mt6357_vusb33_fixed_reg: ldo-vusb33 {
 		compatible = "regulator-fixed";
@@ -151,6 +216,54 @@
 		voltage-max-design-microvolt = <4350000>;
 		constant-charge-voltage-max-microvolt = <4350000>;
 		constant-charge-current-max-microamp = <2000000>;
+	};
+	stp_hub {
+		compatible = "stp-hub";
+		stp-host = <&stp_loopback>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* WMT control channel: FUNC_CTRL(WMT/WIFI, ON), no netdev. */
+		wifi_wmt@4 {
+			reg = <4>;
+			compatible = "stp-client,wifi";
+			consys = <&consys>;
+		};
+
+		/* Keep a raw client on the vendor LPBK channel for testing. */
+		raw@9 {
+			reg = <9>;
+			compatible = "stp-client,raw";
+		};
+	};
+	stp_hub_bt {
+		compatible = "stp-hub";
+		stp-host = <&btif>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* [CODE] Vendor BT uses STP channel 0 with H4 payloads.  This
+		 * client is the in-kernel "bluez mode" route: frames go straight
+		 * to hci_recv_frame(), no /dev/stpbt queue.
+		 */
+		bt@0 {
+			reg = <0>;
+			compatible = "stp-client,bt";
+		};
+
+		/* [CODE] Userspace WMT/BT experiments over /dev/stpN.  This raw
+		 * client sees WMT (channel 4) frames on the real BTIF host.
+		 */
+		raw_wmt@4 {
+			reg = <4>;
+			compatible = "stp-client,raw";
+		};
+	};
+	wifi@18000000 {
+		compatible = "mediatek,wifi";
+		reg = <0 0x18000000 0 0x100000>;
+		interrupts = <GIC_SPI 268 IRQ_TYPE_LEVEL_LOW>;
+		memory-region = <&wifi_mem>;
 	};
 };
 
@@ -704,4 +817,9 @@
 
 &iommu {
 	status = "disabled";
+};
+
+
+&tb_gpu {
+	status = "okay";
 };
