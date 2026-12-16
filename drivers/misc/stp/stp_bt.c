@@ -100,10 +100,11 @@ static int stp_bt_send_frame(struct hci_dev *hdev, struct sk_buff *skb)
 
 		if (opcode == 0x0c77) {
 			struct sk_buff *evt;
-			/* status=0, interval=0, timeout=0, service_data=0 */
+			/* ncmd=1, opcode=0x0c77, status=0, sync_train_int=0,
+			 * sync_train_tout=0, service_data=0 (plen = 3 + 8). */
 			static const u8 rsp[] = {
-				0x0e, 0x0b, 0x01, 0x77, 0x0c, 0x00,
-				0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+				0x0e, 0x0b, 0x01, 0x77, 0x0c,
+				0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 			};
 
 			bt_dev_warn(hdev, "stp-bt: faking 0x0c77 command complete\n");

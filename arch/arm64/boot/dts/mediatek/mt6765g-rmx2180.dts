@@ -270,11 +270,14 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		/* WMT control channel: FUNC_CTRL(WMT/WIFI, ON), no netdev. */
+		/* Unused: Wi-Fi is driven by wifi-fwdl-fullmac, not this STP
+		 * client.  Kept disabled so it never probes against the live
+		 * CONSYS state (it aborts on mcu+0x600=0x1d1f once BT is on). */
 		wifi_wmt@4 {
 			reg = <4>;
 			compatible = "stp-client,wifi";
 			consys = <&consys>;
+			status = "disabled";
 		};
 
 		/* Keep a raw client on the vendor LPBK channel for testing. */
