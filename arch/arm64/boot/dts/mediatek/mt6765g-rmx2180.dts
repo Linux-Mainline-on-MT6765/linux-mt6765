@@ -41,6 +41,7 @@ chosen {
 		height = <1600>;
 		stride = <2944>;
 		format = "a8r8g8b8";
+		power-domains = <&spm MT6765_POWER_DOMAIN_DISP>;
 		status = "okay";
 	};
 };
