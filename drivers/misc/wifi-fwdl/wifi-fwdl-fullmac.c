@@ -4800,13 +4800,26 @@ static int wfwdl_download(struct wfwdl *w)
 	return 0;
 }
 
+static struct device_node *wfwdl_find_avail_node(const char *compat)
+{
+	struct device_node *np;
+
+	/* mt6765.dtsi has disabled placeholder nodes before the board nodes. */
+	for_each_compatible_node(np, NULL, compat) {
+		if (of_device_is_available(np))
+			return np;
+	}
+
+	return NULL;
+}
+
 static int wfwdl_get_consys(struct wfwdl *w)
 {
 	struct device_node *cn, *mem;
 	struct resource mcu_res, emi_res;
 	int ret;
 
-	cn = of_find_compatible_node(NULL, NULL, "mediatek,mt6765-consys");
+	cn = wfwdl_find_avail_node("mediatek,mt6765-consys");
 	if (!cn) {
 		pr_crit("WFWD: consys node not found\n");
 		return -ENODEV;
@@ -6098,7 +6111,7 @@ static int __init wfwdl_init(void)
 	int ret;
 
 	pr_crit("WFWD: module init\n");
-	np = of_find_compatible_node(NULL, NULL, "mediatek,wifi");
+	np = wfwdl_find_avail_node("mediatek,wifi");
 	pr_crit("WFWD: DT node %s\n", np ? "found" : "missing");
 	of_node_put(np);
 
