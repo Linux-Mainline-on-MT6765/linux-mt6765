@@ -25,6 +25,11 @@ properties:
   interrupts:
     maxItems: 1
 
+  otg-vbus-supply:
+    description:
+      Optional supply for the charger's OTG 5 V boost. It is enabled
+      before the connector's vbus-supply and disabled after it.
+
   connector:
     type: object
     $ref: ../connector/usb-connector.yaml#
