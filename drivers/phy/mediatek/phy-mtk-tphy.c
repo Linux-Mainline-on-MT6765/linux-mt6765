@@ -292,6 +292,7 @@ enum mtk_phy_version {
 
 /**
  * struct mtk_phy_pdata - SoC specific platform data
+ * @mt6765_meter:             Use MT6765 USB2 frequency-meter resource layout
  * @avoid_rx_sen_degradation: Avoid TX Sensitivity level degradation (MT6795/8173 only)
  * @sw_pll_48m_to_26m:        Workaround for V3 IP (MT8195) - switch the 48MHz PLL from
  *                            fractional mode to integer to output 26MHz for U2PHY
