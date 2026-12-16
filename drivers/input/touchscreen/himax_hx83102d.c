@@ -34,6 +34,7 @@ struct hx_ts {
 	struct touchscreen_properties props;
 	const char *fw_name;
 	struct delayed_work poll;
+	unsigned int dbg_data;
 	u8 wbuf[16];
 	u8 tx[HX_CHUNK + 6];
 };
@@ -409,6 +410,23 @@ static int hx_sense_on(struct hx_ts *ts)
 	return hx_reload_to_active(ts);
 }
 
+/* Vendor himax_sense_on_by_sys_rst(): 0x18=0x55 reset variant. */
+static int hx_sense_on_by_sys_rst(struct hx_ts *ts)
+{
+	int ret;
+
+	ret = hx_interface_on(ts);
+	if (ret)
+		return ret;
+	ret = hx_reg_write_raw(ts, 0x9000005c, 0);
+	if (ret)
+		return ret;
+	ret = hx_reg_write_raw(ts, 0x90000018, 0x55);
+	if (ret)
+		return ret;
+	return hx_reload_to_active(ts);
+}
+
 /*
  * Vendor hx_dis_rload_0f(): write A9 9A 00 00 to 0x10007f00 and require ALL
  * four bytes to read back, otherwise retry.  The old low-16-bit check hid
@@ -595,7 +613,7 @@ static int hx_boot(struct hx_ts *ts)
 {
 	const struct firmware *fw;
 	u32 v = 0;
-	int ret;
+	int ret, br;
 
 	ret = request_firmware(&fw, ts->fw_name, &ts->spi->dev);
 	if (ret)
@@ -681,7 +699,25 @@ static int hx_boot(struct hx_ts *ts)
 	hx_dbg32(ts, "overlay ack before final boot", 0x10007ffc);
 	ret = hx_sense_on(ts);
 	pr_info("hx83102d: sense on (final) -> %d\n", ret);
-	msleep(50);
+	msleep(100);
+
+	/*
+	 * Vendor hx83102d_0f_overlay() ends with himax_sense_on_by_sys_rst().
+	 * On this board the MCU only starts reporting after this 0x18=0x55
+	 * reset variant as the last boot step.
+	 */
+	br = hx_sense_on_by_sys_rst(ts);
+	pr_info("hx83102d: sense on (final sys_rst 0x18=0x55) -> %d\n", br);
+	msleep(100);
+	{
+		u8 kick[56];
+
+		/* Report-stack kick reads (0x11 toggle) as in vendor probe. */
+		hx_read_frame(ts, kick);
+		hx_read_frame(ts, kick);
+	}
+	if (!ret)
+		ret = br;
 out:
 	release_firmware(fw);
 	return ret;
@@ -732,6 +768,14 @@ static irqreturn_t hx_irq(int irq, void *arg)
 		count = frame[52] == 0xff ? 0 : frame[52] & 0x0f;
 	if (count > HX_POINTS)
 		count = HX_POINTS;
+	if (sum && ts->dbg_data < 3) {
+		u16 x = count ? get_unaligned_be16(frame) : 0;
+		u16 y = count ? get_unaligned_be16(frame + 2) : 0;
+
+		pr_info("hx83102d: %sdata frame sum=%04x count=%u x=%u y=%u\n",
+			ts->dbg_data ? "" : "first ", sum, count, x, y);
+		ts->dbg_data++;
+	}
 	for (i = 0; i < count; i++) {
 		u16 x = get_unaligned_be16(frame + 4 * i);
 		u16 y = get_unaligned_be16(frame + 4 * i + 2);
@@ -829,8 +873,10 @@ static int hx_resume(struct device *dev)
 	struct hx_ts *ts = dev_get_drvdata(dev);
 	int ret = hx_boot(ts);
 
-	if (!ret)
+	if (!ret) {
+		ts->dbg_data = 0;
 		schedule_delayed_work(&ts->poll, msecs_to_jiffies(8));
+	}
 	return ret;
 }
 

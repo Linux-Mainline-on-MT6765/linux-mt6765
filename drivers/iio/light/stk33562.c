@@ -12,13 +12,15 @@
  *
  * The chip has three 16-bit channels: the photopic light channel (lux),
  * an unfiltered clear channel and proximity, measured with the built-in
- * 940 nm IR LED. Data is polled; the interrupt pin is not used.
+ * 940 nm IR LED. Data is read on demand; proximity threshold events are
+ * delivered through the interrupt pin.
  */
 
 #include <linux/bitfield.h>
 #include <linux/bits.h>
 #include <linux/delay.h>
 #include <linux/i2c.h>
+#include <linux/interrupt.h>
 #include <linux/kernel.h>
 #include <linux/math64.h>
 #include <linux/mod_devicetable.h>
@@ -29,12 +31,19 @@
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 
+#include <asm/byteorder.h>
+
+#include <linux/iio/events.h>
 #include <linux/iio/iio.h>
 
 #define STK33562_REG_STATE		0x00
 #define STK33562_REG_PSCTRL		0x01
 #define STK33562_REG_ALSCTRL1		0x02
 #define STK33562_REG_LEDCTRL		0x03
+#define STK33562_REG_INTCTRL1		0x04
+#define STK33562_REG_THDH_PS		0x06
+#define STK33562_REG_THDL_PS		0x08
+#define STK33562_REG_FLAG		0x10
 #define STK33562_REG_DATA_PS		0x11
 #define STK33562_REG_DATA_ALS		0x13
 #define STK33562_REG_DATA_C		0x1b
@@ -58,6 +67,10 @@
 #define STK33562_GAIN_MASK		GENMASK(5, 4)
 #define STK33562_IT_MASK		GENMASK(3, 0)
 #define STK33562_LED_IRDR_MASK		GENMASK(7, 4)
+#define STK33562_INT_PS_MASK		GENMASK(2, 0)
+#define STK33562_INT_PS_MODE1		0x01	/* hysteresis threshold interrupt */
+#define STK33562_FLAG_PSINT		BIT(4)	/* write 0 to clear */
+#define STK33562_FLAG_NF		BIT(0)	/* 0 = near, 1 = far */
 
 #define STK33562_SYSCTRL1_EN_BGIR	BIT(4)
 
@@ -72,12 +85,19 @@
 #define STK33562_AGCTRL_VAL		0x01
 #define STK33562_AGCTRL_ALS_GAIN	2
 
-/* Defaults: ALS x16 / 50 ms, PS x8 / 768 us */
-#define STK33562_ALS_GAIN_DEF		2
+/*
+ * Defaults: ALS x1 / 50 ms (effective x2 with AGCTRL, matching the
+ * sensitivity of the vendor reference 0x11), PS x8 / 768 us
+ */
+#define STK33562_ALS_GAIN_DEF		0
 #define STK33562_ALS_IT_DEF		1
 #define STK33562_PS_GAIN_DEF		3
 #define STK33562_PS_IT_DEF		3
 #define STK33562_LED_UA_DEF		100000
+#define STK33562_PS_THD_MAX		0xffff
+/* Fallback thresholds when the DT sets no proximity-near-level */
+#define STK33562_NEAR_LEVEL_DEF		1500
+#define STK33562_PS_HYST_DEF		100
 
 /*
  * Lux per count at ALS gain x1, 25 ms, AGCTRL x1 and a bare sensor, in
@@ -117,6 +137,10 @@ struct stk33562_data {
 	unsigned int led;		/* index into stk33562_led_ua */
 	u32 transmittance_bp;		/* cover window, 1..10000 */
 	u32 near_level;
+	u16 ps_thdh;
+	u16 ps_thdl;
+	bool ps_int_enabled;
+	int irq;
 	int als_scale_avail[ARRAY_SIZE(stk33562_als_gain)][2];
 };
 
@@ -149,6 +173,21 @@ static const struct iio_chan_spec_ext_info stk33562_ext_info[] = {
 	{ }
 };
 
+static const struct iio_event_spec stk33562_events[] = {
+	{
+		.type = IIO_EV_TYPE_THRESH,
+		.dir = IIO_EV_DIR_RISING,
+		.mask_separate = BIT(IIO_EV_INFO_VALUE) |
+				 BIT(IIO_EV_INFO_ENABLE),
+	},
+	{
+		.type = IIO_EV_TYPE_THRESH,
+		.dir = IIO_EV_DIR_FALLING,
+		.mask_separate = BIT(IIO_EV_INFO_VALUE) |
+				 BIT(IIO_EV_INFO_ENABLE),
+	},
+};
+
 static const struct iio_chan_spec stk33562_channels[] = {
 	{
 		.type = IIO_LIGHT,
@@ -175,6 +214,8 @@ static const struct iio_chan_spec stk33562_channels[] = {
 		.info_mask_separate_available = BIT(IIO_CHAN_INFO_HARDWAREGAIN) |
 						BIT(IIO_CHAN_INFO_INT_TIME),
 		.ext_info = stk33562_ext_info,
+		.event_spec = stk33562_events,
+		.num_event_specs = ARRAY_SIZE(stk33562_events),
 	},
 };
 
@@ -381,11 +422,179 @@ static int stk33562_write_raw_get_fmt(struct iio_dev *indio_dev,
 	}
 }
 
+static int stk33562_write_ps_thd(struct stk33562_data *data, unsigned int reg,
+				 u16 thd)
+{
+	__be16 buf = cpu_to_be16(thd);
+
+	return regmap_bulk_write(data->regmap, reg, &buf, sizeof(buf));
+}
+
+static int stk33562_read_event(struct iio_dev *indio_dev,
+			       const struct iio_chan_spec *chan,
+			       enum iio_event_type type,
+			       enum iio_event_direction dir,
+			       enum iio_event_info info,
+			       int *val, int *val2)
+{
+	struct stk33562_data *data = iio_priv(indio_dev);
+	unsigned int reg;
+	__be16 buf;
+	int ret;
+
+	if (chan->type != IIO_PROXIMITY || type != IIO_EV_TYPE_THRESH ||
+	    info != IIO_EV_INFO_VALUE)
+		return -EINVAL;
+
+	if (dir == IIO_EV_DIR_RISING)
+		reg = STK33562_REG_THDH_PS;
+	else if (dir == IIO_EV_DIR_FALLING)
+		reg = STK33562_REG_THDL_PS;
+	else
+		return -EINVAL;
+
+	mutex_lock(&data->lock);
+	ret = regmap_bulk_read(data->regmap, reg, &buf, sizeof(buf));
+	mutex_unlock(&data->lock);
+	if (ret)
+		return ret;
+
+	*val = be16_to_cpu(buf);
+	return IIO_VAL_INT;
+}
+
+static int stk33562_write_event(struct iio_dev *indio_dev,
+				const struct iio_chan_spec *chan,
+				enum iio_event_type type,
+				enum iio_event_direction dir,
+				enum iio_event_info info,
+				int val, int val2)
+{
+	struct stk33562_data *data = iio_priv(indio_dev);
+	unsigned int reg;
+	int ret;
+
+	if (chan->type != IIO_PROXIMITY || type != IIO_EV_TYPE_THRESH ||
+	    info != IIO_EV_INFO_VALUE || val2 || val < 0 ||
+	    val > STK33562_PS_THD_MAX)
+		return -EINVAL;
+
+	if (dir == IIO_EV_DIR_RISING)
+		reg = STK33562_REG_THDH_PS;
+	else if (dir == IIO_EV_DIR_FALLING)
+		reg = STK33562_REG_THDL_PS;
+	else
+		return -EINVAL;
+
+	mutex_lock(&data->lock);
+	ret = stk33562_write_ps_thd(data, reg, val);
+	if (!ret) {
+		if (dir == IIO_EV_DIR_RISING)
+			data->ps_thdh = val;
+		else
+			data->ps_thdl = val;
+	}
+	mutex_unlock(&data->lock);
+
+	return ret;
+}
+
+static int stk33562_read_event_config(struct iio_dev *indio_dev,
+				      const struct iio_chan_spec *chan,
+				      enum iio_event_type type,
+				      enum iio_event_direction dir)
+{
+	struct stk33562_data *data = iio_priv(indio_dev);
+	unsigned int val;
+	int ret;
+
+	if (chan->type != IIO_PROXIMITY || type != IIO_EV_TYPE_THRESH)
+		return -EINVAL;
+
+	mutex_lock(&data->lock);
+	ret = regmap_read(data->regmap, STK33562_REG_INTCTRL1, &val);
+	mutex_unlock(&data->lock);
+	if (ret)
+		return ret;
+
+	return !!(val & STK33562_INT_PS_MASK);
+}
+
+static int stk33562_write_event_config(struct iio_dev *indio_dev,
+				       const struct iio_chan_spec *chan,
+				       enum iio_event_type type,
+				       enum iio_event_direction dir,
+				       bool state)
+{
+	struct stk33562_data *data = iio_priv(indio_dev);
+	int ret;
+
+	if (chan->type != IIO_PROXIMITY || type != IIO_EV_TYPE_THRESH)
+		return -EINVAL;
+
+	mutex_lock(&data->lock);
+	if (state) {
+		ret = stk33562_write_ps_thd(data, STK33562_REG_THDH_PS,
+					    data->ps_thdh);
+		if (!ret)
+			ret = stk33562_write_ps_thd(data, STK33562_REG_THDL_PS,
+						    data->ps_thdl);
+		if (!ret)
+			ret = regmap_update_bits(data->regmap,
+						 STK33562_REG_FLAG,
+						 STK33562_FLAG_PSINT, 0);
+		if (!ret)
+			ret = regmap_update_bits(data->regmap,
+						 STK33562_REG_INTCTRL1,
+						 STK33562_INT_PS_MASK,
+						 STK33562_INT_PS_MODE1);
+	} else {
+		ret = regmap_update_bits(data->regmap, STK33562_REG_INTCTRL1,
+					 STK33562_INT_PS_MASK, 0);
+	}
+	if (!ret)
+		data->ps_int_enabled = state;
+	mutex_unlock(&data->lock);
+
+	return ret;
+}
+
+static irqreturn_t stk33562_irq_thread(int irq, void *arg)
+{
+	struct iio_dev *indio_dev = arg;
+	struct stk33562_data *data = iio_priv(indio_dev);
+	unsigned int flag = 0;
+	unsigned int dir;
+	u64 event;
+	int ret;
+
+	mutex_lock(&data->lock);
+	ret = regmap_read(data->regmap, STK33562_REG_FLAG, &flag);
+	if (!ret && (flag & STK33562_FLAG_PSINT))
+		ret = regmap_update_bits(data->regmap, STK33562_REG_FLAG,
+					 STK33562_FLAG_PSINT, 0);
+	mutex_unlock(&data->lock);
+
+	if (ret || !(flag & STK33562_FLAG_PSINT))
+		return IRQ_HANDLED;
+
+	dir = (flag & STK33562_FLAG_NF) ? IIO_EV_DIR_FALLING :
+					  IIO_EV_DIR_RISING;
+	event = IIO_UNMOD_EVENT_CODE(IIO_PROXIMITY, 0, IIO_EV_TYPE_THRESH, dir);
+	iio_push_event(indio_dev, event, iio_get_time_ns(indio_dev));
+
+	return IRQ_HANDLED;
+}
+
 static const struct iio_info stk33562_info = {
 	.read_raw = stk33562_read_raw,
 	.read_avail = stk33562_read_avail,
 	.write_raw = stk33562_write_raw,
 	.write_raw_get_fmt = stk33562_write_raw_get_fmt,
+	.read_event_value = stk33562_read_event,
+	.write_event_value = stk33562_write_event,
+	.read_event_config = stk33562_read_event_config,
+	.write_event_config = stk33562_write_event_config,
 };
 
 static int stk33562_chip_init(struct stk33562_data *data)
@@ -441,6 +650,14 @@ static int stk33562_chip_init(struct stk33562_data *data)
 	if (!ret)
 		ret = regmap_write(map, STK33562_REG_LEDCTRL,
 				   FIELD_PREP(STK33562_LED_IRDR_MASK, data->led));
+	if (!ret)
+		ret = stk33562_write_ps_thd(data, STK33562_REG_THDH_PS,
+					    data->ps_thdh);
+	if (!ret)
+		ret = stk33562_write_ps_thd(data, STK33562_REG_THDL_PS,
+					    data->ps_thdl);
+	if (!ret)
+		ret = regmap_write(map, STK33562_REG_INTCTRL1, 0);
 	if (ret)
 		return ret;
 
@@ -458,10 +675,15 @@ static int stk33562_parse_properties(struct device *dev,
 				     struct stk33562_data *data)
 {
 	u32 ua = STK33562_LED_UA_DEF;
+	u32 near;
 	unsigned int i;
 
 	device_property_read_u32(dev, "proximity-near-level",
 				 &data->near_level);
+	near = data->near_level ?: STK33562_NEAR_LEVEL_DEF;
+	data->ps_thdh = near;
+	data->ps_thdl = near > STK33562_PS_HYST_DEF ?
+			near - STK33562_PS_HYST_DEF : 0;
 
 	data->transmittance_bp = STK33562_BP_FULL;
 	device_property_read_u32(dev, "sensortek,cover-transmittance-bp",
@@ -565,22 +787,53 @@ static int stk33562_probe(struct i2c_client *client)
 	indio_dev->num_channels = ARRAY_SIZE(stk33562_channels);
 	indio_dev->modes = INDIO_DIRECT_MODE;
 
+	if (client->irq > 0) {
+		data->irq = client->irq;
+		ret = devm_request_threaded_irq(dev, client->irq, NULL,
+						stk33562_irq_thread,
+						IRQF_ONESHOT |
+						IRQF_TRIGGER_LOW,
+						"stk33562", indio_dev);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to request IRQ\n");
+	}
+
 	return devm_iio_device_register(dev, indio_dev);
 }
 
 static int stk33562_suspend(struct device *dev)
 {
 	struct stk33562_data *data = iio_priv(dev_get_drvdata(dev));
+	int ret;
 
-	return regmap_write(data->regmap, STK33562_REG_STATE, 0);
+	if (data->irq > 0)
+		disable_irq(data->irq);
+
+	mutex_lock(&data->lock);
+	ret = regmap_write(data->regmap, STK33562_REG_STATE, 0);
+	mutex_unlock(&data->lock);
+
+	return ret;
 }
 
 static int stk33562_resume(struct device *dev)
 {
 	struct stk33562_data *data = iio_priv(dev_get_drvdata(dev));
+	int ret;
 
-	return regmap_write(data->regmap, STK33562_REG_STATE,
-			    STK33562_STATE_ON);
+	mutex_lock(&data->lock);
+	ret = regmap_write(data->regmap, STK33562_REG_STATE,
+			   STK33562_STATE_ON);
+	if (!ret)
+		ret = regmap_update_bits(data->regmap, STK33562_REG_FLAG,
+					 STK33562_FLAG_PSINT, 0);
+	mutex_unlock(&data->lock);
+
+	if (data->irq > 0)
+		enable_irq(data->irq);
+
+	return ret;
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(stk33562_pm_ops, stk33562_suspend,

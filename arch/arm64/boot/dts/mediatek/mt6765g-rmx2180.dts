@@ -1043,12 +1043,16 @@
 	light-sensor@46 {
 		compatible = "sensortek,stk33502";
 		reg = <0x46>;
-		interrupts-extended = <&pio 10 IRQ_TYPE_EDGE_FALLING>;
+		interrupts-extended = <&pio 10 IRQ_TYPE_LEVEL_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&alsps_pins>;
 		vdd-supply = <&mt6357_vio18_reg>;
 		leda-supply = <&mt6357_vio28_reg>;
 		sensortek,led-current-microamp = <100000>;
+		/* vendor 206A1: als_ratio = 98 */
+		sensortek,cover-transmittance-bp = <9800>;
+		/* event thresholds: rising 1500, falling 1400 (100 counts hyst.) */
+		proximity-near-level = <1500>;
 		status = "okay";
 	};
 };
@@ -1057,6 +1061,7 @@
 	pinctrl-names = "default";
 	pinctrl-0 = <&spi4_pins>;
 	mediatek,pad-select = <0>;
+	cs-gpios = <&pio 14 GPIO_ACTIVE_LOW>;
 	status = "okay";
 
 	accelerometer@0 {
@@ -1452,7 +1457,7 @@
 	spi4_pins: spi4-pins {
 		pins-bus {
 			pinmux = <PINMUX_GPIO13__FUNC_SPI4_MI>,
-				 <PINMUX_GPIO14__FUNC_SPI4_CSB>,
+				 <PINMUX_GPIO14__FUNC_GPIO14>,
 				 <PINMUX_GPIO15__FUNC_SPI4_MO>,
 				 <PINMUX_GPIO16__FUNC_SPI4_CLK>;
 			bias-disable;

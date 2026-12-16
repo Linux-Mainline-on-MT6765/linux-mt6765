@@ -1571,7 +1571,7 @@ static int bmc150_accel_chip_init(struct bmc150_accel_data *data)
 		return ret;
 	}
 
-	dev_dbg(dev, "Chip Id %x\n", val);
+	dev_info(dev, "Chip Id %x\n", val);
 	for (i = 0; i < ARRAY_SIZE(bmc150_accel_chip_info_tbl); i++) {
 		if (bmc150_accel_chip_info_tbl[i].chip_id == val) {
 			data->chip_info = &bmc150_accel_chip_info_tbl[i];
