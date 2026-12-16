@@ -13,6 +13,7 @@
 #include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/notifier.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
@@ -240,6 +241,8 @@ struct mtk_glue {
 	enum phy_mode phy_mode;
 	struct clk_bulk_data clks[MTK_MUSB_CLKS_NUM];
 	enum usb_role role;
+	enum usb_role switch_role;
+	bool has_switch_role;
 	struct usb_role_switch *role_sw;
 	bool initial_otg;
 	struct musb_platform_ops ops;
@@ -252,7 +255,99 @@ struct mtk_glue {
 	enum usb_role pending_role;
 	bool role_work_pending;
 	bool role_work_stopped;
+	bool role_teardown;
+	bool parent_removing;
+	bool child_nb_registered;
+	struct notifier_block child_nb;
+	bool phy_initialized;
+	bool phy_powered;
+	bool phy_mode_valid;
 };
+
+static int mtk_musb_phy_init(struct mtk_glue *glue)
+{
+	int ret;
+
+	if (glue->phy_initialized)
+		return 0;
+
+	ret = phy_init(glue->phy);
+	if (!ret)
+		glue->phy_initialized = true;
+	return ret;
+}
+
+static int mtk_musb_phy_exit(struct mtk_glue *glue)
+{
+	int ret;
+
+	if (!glue->phy_initialized)
+		return 0;
+
+	if (glue->phy_powered) {
+		dev_warn(glue->dev, "skipping PHY exit while still powered\n");
+		return -EBUSY;
+	}
+
+	ret = phy_exit(glue->phy);
+	if (ret) {
+		dev_warn(glue->dev, "failed to exit PHY: %d\n", ret);
+		return ret;
+	}
+
+	glue->phy_initialized = false;
+	glue->phy_mode_valid = false;
+	return 0;
+}
+
+static int mtk_musb_phy_power_on(struct mtk_glue *glue)
+{
+	bool did_init = !glue->phy_initialized;
+	int ret;
+
+	if (glue->phy_powered)
+		return 0;
+
+	ret = mtk_musb_phy_init(glue);
+	if (ret)
+		return ret;
+
+	ret = phy_power_on(glue->phy);
+	if (ret) {
+		if (did_init)
+			mtk_musb_phy_exit(glue);
+		return ret;
+	}
+
+	glue->phy_powered = true;
+	return 0;
+}
+
+static int mtk_musb_phy_power_off(struct mtk_glue *glue)
+{
+	int ret;
+
+	if (!glue->phy_powered)
+		return 0;
+
+	ret = phy_power_off(glue->phy);
+	if (ret) {
+		dev_warn(glue->dev, "failed to power off PHY: %d\n", ret);
+		return ret;
+	}
+
+	glue->phy_powered = false;
+	return 0;
+}
+
+static int mtk_musb_phy_set_mode(struct mtk_glue *glue, enum phy_mode mode)
+{
+	int ret;
+
+	ret = phy_set_mode(glue->phy, mode);
+	glue->phy_mode_valid = !ret;
+	return ret;
+}
 
 static int mtk_musb_clks_get(struct mtk_glue *glue)
 {
@@ -336,7 +431,7 @@ static int mtk_musb_host_session_start(struct mtk_glue *glue)
 		spin_unlock_irqrestore(&musb->lock, flags);
 		usleep_range(5000, 6000);
 
-		ret = phy_set_mode(glue->phy, PHY_MODE_USB_HOST);
+		ret = mtk_musb_phy_set_mode(glue, PHY_MODE_USB_HOST);
 		if (ret)
 			return ret;
 		msleep(20);
@@ -352,10 +447,11 @@ static int mtk_musb_host_session_start(struct mtk_glue *glue)
 	return -ETIMEDOUT;
 }
 
-static void mtk_musb_device_session_start(struct mtk_glue *glue)
+static int mtk_musb_device_session_start(struct mtk_glue *glue)
 {
 	struct musb *musb = glue->musb;
 	unsigned long flags;
+	int ret;
 	u8 power;
 
 	spin_lock_irqsave(&musb->lock, flags);
@@ -368,7 +464,12 @@ static void mtk_musb_device_session_start(struct mtk_glue *glue)
 	 * Force ID high with VBUS low first, then assert VBUS-valid so MUSB leaves any
 	 * stale host/idle state cleanly before restarting peripheral interrupts and D+ pull-up.
 	 */
-	phy_set_mode_ext(glue->phy, PHY_MODE_USB_DEVICE, MTK_TPHY_SUBMODE_VBUS_LOW);
+	ret = phy_set_mode_ext(glue->phy, PHY_MODE_USB_DEVICE,
+			       MTK_TPHY_SUBMODE_VBUS_LOW);
+	if (ret) {
+		glue->phy_mode_valid = false;
+		return ret;
+	}
 	usleep_range(10000, 12000);
 
 	spin_lock_irqsave(&musb->lock, flags);
@@ -376,7 +477,9 @@ static void mtk_musb_device_session_start(struct mtk_glue *glue)
 	MUSB_DEV_MODE(musb);
 	spin_unlock_irqrestore(&musb->lock, flags);
 
-	phy_set_mode(glue->phy, PHY_MODE_USB_DEVICE);
+	ret = mtk_musb_phy_set_mode(glue, PHY_MODE_USB_DEVICE);
+	if (ret)
+		return ret;
 	usleep_range(5000, 10000);
 
 	spin_lock_irqsave(&musb->lock, flags);
@@ -388,6 +491,7 @@ static void mtk_musb_device_session_start(struct mtk_glue *glue)
 		}
 	}
 	spin_unlock_irqrestore(&musb->lock, flags);
+	return 0;
 }
 
 static int mtk_otg_switch_set(struct mtk_glue *glue, enum usb_role role)
@@ -395,21 +499,27 @@ static int mtk_otg_switch_set(struct mtk_glue *glue, enum usb_role role)
 	unsigned long flags;
 	int ret;
 
-	if (role == glue->role)
+	if (glue->role_teardown || !glue->musb)
+		return -ENODEV;
+
+	if (role == glue->role &&
+	    (role == USB_ROLE_NONE ? !glue->phy_powered :
+	     (glue->phy_initialized && glue->phy_powered &&
+	      glue->phy_mode_valid)))
 		return 0;
 
 	mtk_musb_power_role(&glue->power, USB_ROLE_NONE);
 	switch (role) {
 	case USB_ROLE_HOST:
+		ret = mtk_musb_phy_power_on(glue);
+		if (ret)
+			return ret;
+
 		if (glue->role != USB_ROLE_NONE) {
 			mtk_musb_teardown_role(glue);
-		} else {
-			ret = phy_power_on(glue->phy);
-			if (ret)
-				return ret;
+			glue->role = USB_ROLE_NONE;
 		}
 
-		glue->role = USB_ROLE_NONE;
 		ret = mtk_musb_host_session_start(glue);
 		if (ret) {
 			spin_lock_irqsave(&glue->musb->lock, flags);
@@ -420,7 +530,8 @@ static int mtk_otg_switch_set(struct mtk_glue *glue, enum usb_role role)
 			spin_unlock_irqrestore(&glue->musb->lock, flags);
 			phy_set_mode_ext(glue->phy, PHY_MODE_USB_OTG,
 					 MTK_TPHY_SUBMODE_VBUS_LOW);
-			phy_power_off(glue->phy);
+			glue->phy_mode_valid = false;
+			mtk_musb_phy_power_off(glue);
 			glue->phy_mode = PHY_MODE_USB_OTG;
 			return ret;
 		}
@@ -428,21 +539,42 @@ static int mtk_otg_switch_set(struct mtk_glue *glue, enum usb_role role)
 		glue->role = USB_ROLE_HOST;
 		break;
 	case USB_ROLE_DEVICE:
-		if (glue->role != USB_ROLE_NONE)
+		ret = mtk_musb_phy_power_on(glue);
+		if (ret)
+			return ret;
+
+		if (glue->role != USB_ROLE_NONE) {
 			mtk_musb_teardown_role(glue);
-		else
-			phy_power_on(glue->phy);
-		mtk_musb_device_session_start(glue);
+			glue->role = USB_ROLE_NONE;
+		}
+
+		ret = mtk_musb_device_session_start(glue);
+		if (ret) {
+			phy_set_mode_ext(glue->phy, PHY_MODE_USB_OTG,
+					 MTK_TPHY_SUBMODE_VBUS_LOW);
+			glue->phy_mode_valid = false;
+			mtk_musb_phy_power_off(glue);
+			glue->phy_mode = PHY_MODE_USB_OTG;
+			return ret;
+		}
 		glue->phy_mode = PHY_MODE_USB_DEVICE;
 		glue->role = USB_ROLE_DEVICE;
 		break;
 	case USB_ROLE_NONE:
-		mtk_musb_teardown_role(glue);
+		if (glue->role != USB_ROLE_NONE) {
+			ret = mtk_musb_phy_power_on(glue);
+			if (ret)
+				return ret;
+			mtk_musb_teardown_role(glue);
+		}
 		phy_set_mode_ext(glue->phy, PHY_MODE_USB_OTG,
 				 MTK_TPHY_SUBMODE_VBUS_LOW);
-		phy_power_off(glue->phy);
+		glue->phy_mode_valid = false;
+		ret = mtk_musb_phy_power_off(glue);
 		glue->phy_mode = PHY_MODE_USB_OTG;
 		glue->role = USB_ROLE_NONE;
+		if (ret)
+			return ret;
 		break;
 	default:
 		dev_err(glue->dev, "Invalid State\n");
@@ -483,6 +615,18 @@ static int musb_usb_role_sx_set(struct usb_role_switch *sw, enum usb_role role)
 	glue->role_work_pending = false;
 	spin_unlock_irqrestore(&glue->role_work_lock, flags);
 	ret = mtk_otg_switch_set(glue, role);
+	if (!ret) {
+		glue->switch_role = role;
+		glue->has_switch_role = true;
+	} else {
+		/*
+		 * A failed role transition invalidates the consumer's cached
+		 * role (and may have turned VBUS off), so do not replay a
+		 * stale role if the child controller rebinds later.
+		 */
+		glue->has_switch_role = false;
+		glue->switch_role = USB_ROLE_NONE;
+	}
 	mutex_unlock(&glue->role_lock);
 	return ret;
 }
@@ -494,7 +638,7 @@ static enum usb_role musb_usb_role_sx_get(struct usb_role_switch *sw)
 	return glue->role;
 }
 
-static int mtk_otg_switch_init(struct mtk_glue *glue)
+static struct usb_role_switch *mtk_otg_switch_register(struct mtk_glue *glue)
 {
 	struct usb_role_switch_desc role_sx_desc = { 0 };
 
@@ -503,14 +647,101 @@ static int mtk_otg_switch_init(struct mtk_glue *glue)
 	role_sx_desc.allow_userspace_control = true;
 	role_sx_desc.fwnode = dev_fwnode(glue->dev);
 	role_sx_desc.driver_data = glue;
-	glue->role_sw = usb_role_switch_register(glue->dev, &role_sx_desc);
-
-	return PTR_ERR_OR_ZERO(glue->role_sw);
+	return usb_role_switch_register(glue->dev, &role_sx_desc);
 }
 
-static void mtk_otg_switch_exit(struct mtk_glue *glue)
+static void mtk_musb_pause_role_switch(struct mtk_glue *glue)
 {
-	return usb_role_switch_unregister(glue->role_sw);
+	unsigned long flags;
+
+	mutex_lock(&glue->role_lock);
+	glue->role_teardown = true;
+	spin_lock_irqsave(&glue->role_work_lock, flags);
+	glue->role_work_stopped = true;
+	glue->role_work_pending = false;
+	spin_unlock_irqrestore(&glue->role_work_lock, flags);
+	mutex_unlock(&glue->role_lock);
+
+	cancel_work_sync(&glue->role_work);
+}
+
+static void mtk_musb_unregister_role_switch(struct mtk_glue *glue)
+{
+	struct usb_role_switch *role_sw;
+
+	mtk_musb_pause_role_switch(glue);
+
+	mutex_lock(&glue->role_lock);
+	role_sw = glue->role_sw;
+	glue->role_sw = NULL;
+	mutex_unlock(&glue->role_lock);
+
+	if (!IS_ERR_OR_NULL(role_sw))
+		usb_role_switch_unregister(role_sw);
+}
+
+static int mtk_musb_child_bus_notify(struct notifier_block *nb,
+				     unsigned long action, void *data)
+{
+	struct mtk_glue *glue = container_of(nb, struct mtk_glue, child_nb);
+	struct device *dev = data;
+
+	if (dev->parent != glue->dev)
+		return NOTIFY_DONE;
+
+	if (action == BUS_NOTIFY_BOUND_DRIVER) {
+		struct usb_role_switch *role_sw;
+		enum usb_role reconcile_role = USB_ROLE_NONE;
+		unsigned long flags;
+		bool need_register = false;
+		int ret = 0;
+
+		mutex_lock(&glue->role_lock);
+		if (!glue->parent_removing && glue->musb &&
+		    dev_get_drvdata(dev) == glue->musb) {
+			glue->role_teardown = false;
+			spin_lock_irqsave(&glue->role_work_lock, flags);
+			glue->role_work_stopped = false;
+			spin_unlock_irqrestore(&glue->role_work_lock, flags);
+			need_register = !glue->role_sw;
+			if (!need_register && glue->has_switch_role) {
+				reconcile_role = glue->switch_role;
+				ret = mtk_otg_switch_set(glue, reconcile_role);
+			}
+		}
+		mutex_unlock(&glue->role_lock);
+
+		if (ret)
+			dev_warn(glue->dev,
+				 "failed to restore USB role %s after rebind: %d\n",
+				 usb_role_string(reconcile_role), ret);
+
+		if (!need_register)
+			return NOTIFY_DONE;
+
+		role_sw = mtk_otg_switch_register(glue);
+		if (IS_ERR(role_sw)) {
+			dev_err(glue->dev,
+				"failed to register USB role switch: %ld\n",
+				PTR_ERR(role_sw));
+			return NOTIFY_DONE;
+		}
+
+		mutex_lock(&glue->role_lock);
+		if (glue->parent_removing || glue->role_sw) {
+			mutex_unlock(&glue->role_lock);
+			usb_role_switch_unregister(role_sw);
+		} else {
+			glue->role_sw = role_sw;
+			mutex_unlock(&glue->role_lock);
+		}
+	} else if (action == BUS_NOTIFY_UNBIND_DRIVER) {
+		if ((glue->musb_pdev && dev == &glue->musb_pdev->dev) ||
+		    (glue->musb && dev_get_drvdata(dev) == glue->musb))
+			mtk_musb_pause_role_switch(glue);
+	}
+
+	return NOTIFY_DONE;
 }
 
 static irqreturn_t generic_interrupt(int irq, void *__hci)
@@ -670,32 +901,29 @@ static int mtk_musb_init(struct musb *musb)
 	musb->is_host = false;
 	musb->isr = mtk_musb_interrupt;
 
-	if (musb->port_mode == MUSB_OTG) {
-		ret = mtk_otg_switch_init(glue);
-		if (ret)
-			return ret;
-	}
-
-	ret = phy_init(glue->phy);
+	ret = mtk_musb_phy_init(glue);
 	if (ret)
 		goto err_phy_init;
 
-	ret = phy_power_on(glue->phy);
+	ret = mtk_musb_phy_power_on(glue);
 	if (ret)
 		goto err_phy_power_on;
 
-	phy_set_mode(glue->phy, glue->phy_mode);
+	ret = mtk_musb_phy_set_mode(glue, glue->phy_mode);
+	if (ret)
+		goto err_phy_mode;
 
 	mtk_musb_glue_regs_init(musb);
 	mtk_musb_power_role(&glue->power, glue->role);
 	return 0;
 
+err_phy_mode:
+	mtk_musb_phy_power_off(glue);
 err_phy_power_on:
-	phy_exit(glue->phy);
+	mtk_musb_phy_exit(glue);
 err_phy_init:
 	mtk_musb_power_role(&glue->power, USB_ROLE_NONE);
-	if (musb->port_mode == MUSB_OTG)
-		mtk_otg_switch_exit(glue);
+	glue->musb = NULL;
 	return ret;
 }
 
@@ -734,22 +962,21 @@ static int mtk_musb_exit(struct musb *musb)
 {
 	struct device *dev = musb->controller;
 	struct mtk_glue *glue = dev_get_drvdata(dev->parent);
-	unsigned long flags;
 
-	spin_lock_irqsave(&glue->role_work_lock, flags);
-	glue->role_work_stopped = true;
-	glue->role_work_pending = false;
-	spin_unlock_irqrestore(&glue->role_work_lock, flags);
-	cancel_work_sync(&glue->role_work);
+	mtk_musb_pause_role_switch(glue);
 
+	mutex_lock(&glue->role_lock);
 	mtk_musb_power_role(&glue->power, USB_ROLE_NONE);
-	mtk_otg_switch_exit(glue);
-	phy_power_off(glue->phy);
-	phy_exit(glue->phy);
-	clk_bulk_disable_unprepare(MTK_MUSB_CLKS_NUM, glue->clks);
+	mtk_musb_phy_power_off(glue);
+	mtk_musb_phy_exit(glue);
+	if (musb->port_mode == MUSB_OTG) {
+		glue->role = USB_ROLE_NONE;
+		glue->phy_mode = PHY_MODE_USB_OTG;
+		glue->initial_otg = true;
+	}
+	glue->musb = NULL;
+	mutex_unlock(&glue->role_lock);
 
-	pm_runtime_put_sync(dev);
-	pm_runtime_disable(dev);
 	return 0;
 }
 
@@ -920,8 +1147,20 @@ static int mtk_musb_probe(struct platform_device *pdev)
 		ret = device_init_wakeup(dev, true);
 		if (ret) {
 			device_init_wakeup(dev, false);
-			goto err_enable_clk;
+			goto err_device_register;
 		}
+	}
+
+	if (pdata->mode == USB_DR_MODE_OTG) {
+		glue->child_nb.notifier_call = mtk_musb_child_bus_notify;
+		ret = bus_register_notifier(&platform_bus_type,
+					    &glue->child_nb);
+		if (ret) {
+			if (mt6765)
+				device_init_wakeup(dev, false);
+			goto err_device_register;
+		}
+		glue->child_nb_registered = true;
 	}
 
 	pinfo = mtk_dev_info;
@@ -939,6 +1178,11 @@ static int mtk_musb_probe(struct platform_device *pdev)
 	if (IS_ERR(glue->musb_pdev)) {
 		ret = PTR_ERR(glue->musb_pdev);
 		dev_err(dev, "failed to register musb device: %d\n", ret);
+		if (glue->child_nb_registered) {
+			bus_unregister_notifier(&platform_bus_type,
+						&glue->child_nb);
+			glue->child_nb_registered = false;
+		}
 		if (mt6765)
 			device_init_wakeup(dev, false);
 		goto err_device_register;
@@ -961,10 +1205,22 @@ static void mtk_musb_remove(struct platform_device *pdev)
 	struct mtk_glue *glue = platform_get_drvdata(pdev);
 	struct platform_device *usb_phy = glue->usb_phy;
 
+	mutex_lock(&glue->role_lock);
+	glue->parent_removing = true;
+	mutex_unlock(&glue->role_lock);
+
+	if (glue->child_nb_registered) {
+		bus_unregister_notifier(&platform_bus_type, &glue->child_nb);
+		glue->child_nb_registered = false;
+	}
+	mtk_musb_unregister_role_switch(glue);
 	if (of_device_is_compatible(pdev->dev.of_node, "mediatek,mt6765-musb"))
 		device_init_wakeup(&pdev->dev, false);
 	mtk_musb_power_stop(&glue->power);
 	platform_device_unregister(glue->musb_pdev);
+	clk_bulk_disable_unprepare(MTK_MUSB_CLKS_NUM, glue->clks);
+	pm_runtime_put_sync(&pdev->dev);
+	pm_runtime_disable(&pdev->dev);
 	usb_phy_generic_unregister(usb_phy);
 }
 
@@ -994,16 +1250,56 @@ MODULE_PARM_DESC(resume_phy_reinit, "re-initialise the USB PHY on system resume"
 static int __maybe_unused mtk_musb_resume(struct device *dev)
 {
 	struct mtk_glue *glue = dev_get_drvdata(dev);
+	bool did_init;
+	int ret;
 
-	if (!resume_phy_reinit || !glue || glue->role == USB_ROLE_NONE)
+	if (!resume_phy_reinit || !glue)
 		return 0;
-	phy_power_off(glue->phy);
-	phy_exit(glue->phy);
-	phy_init(glue->phy);
-	phy_power_on(glue->phy);
-	phy_set_mode(glue->phy, glue->phy_mode);
+
+	mutex_lock(&glue->role_lock);
+	if (glue->role_teardown || glue->role == USB_ROLE_NONE) {
+		mutex_unlock(&glue->role_lock);
+		return 0;
+	}
+
+	glue->phy_mode_valid = false;
+	ret = mtk_musb_phy_power_off(glue);
+	if (ret)
+		goto out_err;
+
+	ret = mtk_musb_phy_exit(glue);
+	if (ret)
+		goto out_err;
+
+	did_init = !glue->phy_initialized;
+	ret = mtk_musb_phy_init(glue);
+	if (ret)
+		goto out_err;
+
+	ret = mtk_musb_phy_power_on(glue);
+	if (ret) {
+		if (did_init)
+			mtk_musb_phy_exit(glue);
+		goto out_err;
+	}
+
+	ret = mtk_musb_phy_set_mode(glue, glue->phy_mode);
+	if (ret) {
+		mtk_musb_phy_power_off(glue);
+		if (did_init)
+			mtk_musb_phy_exit(glue);
+		goto out_err;
+	}
+
 	dev_info(dev, "resume: PHY re-initialised (role %d)\n", glue->role);
+	mutex_unlock(&glue->role_lock);
 	return 0;
+
+out_err:
+	dev_err(dev, "resume: PHY re-init failed (role %d): %d\n",
+		glue->role, ret);
+	mutex_unlock(&glue->role_lock);
+	return ret;
 }
 
 static const struct dev_pm_ops mtk_musb_pm_ops = {
