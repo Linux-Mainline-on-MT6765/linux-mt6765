@@ -11,6 +11,7 @@
 #include <linux/bits.h>
 #include <linux/cleanup.h>
 #include <linux/delay.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
@@ -42,6 +43,18 @@
 #define MT6358_IMP0_CLEAR		(BIT(14) | BIT(7))
 #define MT6358_IMP0_IRQ_RDY		BIT(8)
 #define MT6358_IMP1_AUTOREPEAT_EN	BIT(15)
+
+/* MT6357 AUXADC thermal calibration efuses */
+#define MT6357_AUXADC_DIG_3_ELR6	0x11ae
+#define MT6357_AUXADC_DIG_3_ELR7	0x11b0
+#define MT6357_AUXADC_DIG_3_ELR8	0x11b2
+#define MT6357_AUXADC_DIG_3_ELR9	0x11b4
+#define MT6357_AUXADC_DIG_3_ELR10	0x11b6
+#define MT6357_AUXADC_DIG_3_ELR11	0x11b8
+
+/* MT6357 DCXO temperature channel mux */
+#define MT6357_AUXADC_DCXO_MDRT_2	0x1216
+#define MT6357_AUXADC_DCXO_CH4_MUX_AP	BIT(4)
 
 #define MT6359_IMP0_CONV_EN		BIT(0)
 #define MT6359_IMP1_IRQ_RDY		BIT(15)
@@ -98,11 +111,21 @@ enum mtk_pmic_auxadc_channels {
 	PMIC_AUXADC_CHAN_MAX
 };
 
+struct mt6357_thermal_cal {
+	u32 degc_cali;
+	u32 o_vts_chip;
+	u32 o_vts_vcore;
+	u32 o_vts_vproc;
+	u32 o_slope;
+	bool o_slope_sign;
+};
+
 /**
  * struct mt6359_auxadc - Main driver structure
  * @dev:           Device pointer
  * @regmap:        Regmap from SoC PMIC Wrapper
  * @chip_info:     PMIC specific chip info
+ * @cal:           MT6357 efuse thermal calibration data
  * @lock:          Mutex to serialize AUXADC reading vs configuration
  * @timed_out:     Signals whether the last read timed out
  */
@@ -110,6 +133,7 @@ struct mt6359_auxadc {
 	struct device *dev;
 	struct regmap *regmap;
 	const struct mtk_pmic_auxadc_info *chip_info;
+	struct mt6357_thermal_cal cal;
 	struct mutex lock;
 	bool timed_out;
 };
@@ -150,6 +174,7 @@ struct mtk_pmic_auxadc_chan {
  * @imp_adc_num:    ADC channel for battery impedance readings
  * @is_spmi:        Defines whether this PMIC communicates over SPMI
  * @no_reset:       If true, this PMIC does not support ADC reset
+ * @has_thermal_cal: If true, read the MT6357 thermal calibration efuses
  * @read_imp:       Callback to read impedance channels
  */
 struct mtk_pmic_auxadc_info {
@@ -163,6 +188,7 @@ struct mtk_pmic_auxadc_info {
 	u8 imp_adc_num;
 	bool is_spmi;
 	bool no_reset;
+	bool has_thermal_cal;
 	int (*read_imp)(struct mt6359_auxadc *adc_dev,
 			const struct iio_chan_spec *chan, int *vbat, int *ibat);
 };
@@ -187,21 +213,36 @@ struct mtk_pmic_auxadc_info {
 	MTK_PMIC_ADC_EXT_CHAN(_ch_idx, _req_idx, _req_bit, _rdy_idx, _rdy_bit,	\
 			      -1, 0, 0, _samples, _rnum, _rdiv)
 
-#define MTK_PMIC_IIO_CHAN(_model, _name, _ch_idx, _adc_idx, _nbits, _ch_type)	\
-{										\
+#define MTK_PMIC_IIO_CHAN_COMMON(_model, _name, _ch_idx, _adc_idx, _nbits,	\
+				 _ch_type)				\
 	.type = _ch_type,							\
+	.datasheet_name = __stringify(_name),					\
 	.channel = _model##_AUXADC_##_ch_idx,					\
 	.address = _adc_idx,							\
 	.scan_index = PMIC_AUXADC_CHAN_##_ch_idx,				\
-	.datasheet_name = __stringify(_name),					\
-	.scan_type =  {								\
-		.sign = 'u',							\
+	.scan_type = {								\
 		.realbits = _nbits,						\
+		.sign = 'u',							\
 		.storagebits = 16,						\
 		.endianness = IIO_CPU						\
 	},									\
-	.indexed = 1,								\
+	.indexed = 1
+
+#define MTK_PMIC_IIO_CHAN(_model, _name, _ch_idx, _adc_idx, _nbits, _ch_type)	\
+{										\
+	MTK_PMIC_IIO_CHAN_COMMON(_model, _name, _ch_idx, _adc_idx, _nbits,	\
+				 _ch_type),				\
 	.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) | BIT(IIO_CHAN_INFO_SCALE)	\
+}
+
+#define MTK_PMIC_IIO_CHAN_TEMP(_model, _name, _ch_idx, _adc_idx, _nbits,	\
+			       _ch_type)					\
+{										\
+	MTK_PMIC_IIO_CHAN_COMMON(_model, _name, _ch_idx, _adc_idx, _nbits,	\
+				 _ch_type),				\
+	.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |				\
+			      BIT(IIO_CHAN_INFO_SCALE) |				\
+			      BIT(IIO_CHAN_INFO_PROCESSED)			\
 }
 
 static const struct iio_chan_spec mt6357_auxadc_channels[] = {
@@ -209,14 +250,14 @@ static const struct iio_chan_spec mt6357_auxadc_channels[] = {
 	MTK_PMIC_IIO_CHAN(MT6357, isense, ISENSE, 1, 12, IIO_CURRENT),
 	MTK_PMIC_IIO_CHAN(MT6357, cdt_v, VCDT, 2, 12, IIO_TEMP),
 	MTK_PMIC_IIO_CHAN(MT6357, batt_temp, BAT_TEMP, 3, 12, IIO_TEMP),
-	MTK_PMIC_IIO_CHAN(MT6357, chip_temp, CHIP_TEMP, 4, 12, IIO_TEMP),
+	MTK_PMIC_IIO_CHAN_TEMP(MT6357, chip_temp, CHIP_TEMP, 4, 12, IIO_TEMP),
 	MTK_PMIC_IIO_CHAN(MT6357, acc_det, ACCDET, 5, 12, IIO_RESISTANCE),
 	MTK_PMIC_IIO_CHAN(MT6357, dcxo_v, VDCXO, 6, 12, IIO_VOLTAGE),
 	MTK_PMIC_IIO_CHAN(MT6357, tsx_temp, TSX_TEMP, 7, 15, IIO_TEMP),
 	MTK_PMIC_IIO_CHAN(MT6357, hp_ofs_cal, HPOFS_CAL, 9, 15, IIO_RESISTANCE),
 	MTK_PMIC_IIO_CHAN(MT6357, dcxo_temp, DCXO_TEMP, 36, 15, IIO_TEMP),
-	MTK_PMIC_IIO_CHAN(MT6357, vcore_temp, VCORE_TEMP, 40, 12, IIO_TEMP),
-	MTK_PMIC_IIO_CHAN(MT6357, vproc_temp, VPROC_TEMP, 41, 12, IIO_TEMP),
+	MTK_PMIC_IIO_CHAN_TEMP(MT6357, vcore_temp, VCORE_TEMP, 40, 12, IIO_TEMP),
+	MTK_PMIC_IIO_CHAN_TEMP(MT6357, vproc_temp, VPROC_TEMP, 41, 12, IIO_TEMP),
 
 	/* Battery impedance channels */
 	MTK_PMIC_IIO_CHAN(MT6357, batt_v, VBAT, 0, 15, IIO_VOLTAGE),
@@ -224,14 +265,15 @@ static const struct iio_chan_spec mt6357_auxadc_channels[] = {
 
 static const struct mtk_pmic_auxadc_chan mt6357_auxadc_ch_desc[] = {
 	MTK_PMIC_ADC_CHAN(BATADC, PMIC_AUXADC_RQST0, 0, PMIC_AUXADC_IMP0, 8, 128, 3, 1),
-	MTK_PMIC_ADC_CHAN(ISENSE, PMIC_AUXADC_RQST0, 0, PMIC_AUXADC_IMP0, 8, 128, 3, 1),
-	MTK_PMIC_ADC_CHAN(VCDT, PMIC_AUXADC_RQST0, 0, PMIC_AUXADC_IMP0, 8, 8, 1, 1),
+	MTK_PMIC_ADC_CHAN(ISENSE, PMIC_AUXADC_RQST0, 1, PMIC_AUXADC_IMP0, 8, 128, 3, 1),
+	MTK_PMIC_ADC_CHAN(VCDT, PMIC_AUXADC_RQST0, 2, PMIC_AUXADC_IMP0, 8, 8, 1, 1),
 	MTK_PMIC_ADC_CHAN(BAT_TEMP, PMIC_AUXADC_RQST0, 3, PMIC_AUXADC_IMP0, 8, 8, 1, 1),
 	MTK_PMIC_ADC_CHAN(CHIP_TEMP, PMIC_AUXADC_RQST0, 4, PMIC_AUXADC_IMP0, 8, 8, 1, 1),
 	MTK_PMIC_ADC_CHAN(ACCDET, PMIC_AUXADC_RQST0, 5, PMIC_AUXADC_IMP0, 8, 8, 1, 1),
+	MTK_PMIC_ADC_CHAN(VDCXO, PMIC_AUXADC_RQST0, 6, PMIC_AUXADC_IMP0, 8, 8, 3, 2),
 	MTK_PMIC_ADC_CHAN(TSX_TEMP, PMIC_AUXADC_RQST0, 7, PMIC_AUXADC_IMP0, 8, 128, 1, 1),
 	MTK_PMIC_ADC_CHAN(HPOFS_CAL, PMIC_AUXADC_RQST0, 9, PMIC_AUXADC_IMP0, 8, 256, 1, 1),
-	MTK_PMIC_ADC_CHAN(DCXO_TEMP, PMIC_AUXADC_RQST0, 10, PMIC_AUXADC_IMP0, 8, 16, 1, 1),
+	MTK_PMIC_ADC_CHAN(DCXO_TEMP, PMIC_AUXADC_RQST0, 4, PMIC_AUXADC_IMP0, 8, 16, 1, 1),
 	MTK_PMIC_ADC_CHAN(VBIF, PMIC_AUXADC_RQST0, 11, PMIC_AUXADC_IMP0, 8, 8, 1, 1),
 	MTK_PMIC_ADC_CHAN(VCORE_TEMP, PMIC_AUXADC_RQST1, 5, PMIC_AUXADC_IMP0, 8, 8, 1, 1),
 	MTK_PMIC_ADC_CHAN(VPROC_TEMP, PMIC_AUXADC_RQST1, 6, PMIC_AUXADC_IMP0, 8, 8, 1, 1),
@@ -271,7 +313,7 @@ static const struct iio_chan_spec mt6358_auxadc_channels[] = {
 
 static const struct mtk_pmic_auxadc_chan mt6358_auxadc_ch_desc[] = {
 	MTK_PMIC_ADC_CHAN(BATADC, PMIC_AUXADC_RQST0, 0, PMIC_AUXADC_IMP0, 8, 128, 3, 1),
-	MTK_PMIC_ADC_CHAN(VCDT, PMIC_AUXADC_RQST0, 0, PMIC_AUXADC_IMP0, 8, 8, 1, 1),
+	MTK_PMIC_ADC_CHAN(VCDT, PMIC_AUXADC_RQST0, 2, PMIC_AUXADC_IMP0, 8, 8, 1, 1),
 	MTK_PMIC_ADC_CHAN(BAT_TEMP, PMIC_AUXADC_RQST0, 3, PMIC_AUXADC_IMP0, 8, 8, 2, 1),
 	MTK_PMIC_ADC_CHAN(CHIP_TEMP, PMIC_AUXADC_RQST0, 4, PMIC_AUXADC_IMP0, 8, 8, 1, 1),
 	MTK_PMIC_ADC_CHAN(ACCDET, PMIC_AUXADC_RQST0, 5, PMIC_AUXADC_IMP0, 8, 8, 1, 1),
@@ -497,12 +539,16 @@ static int mt6358_read_imp(struct mt6359_auxadc *adc_dev,
 
 	/* Read the params before stopping */
 	val_v = 0;
-	regmap_read(regmap, reg_adc0 + (cinfo->imp_adc_num << 1), &val_v);
+	ret = regmap_read(regmap, reg_adc0 + (cinfo->imp_adc_num << 1), &val_v);
 
 	mt6358_stop_imp_conv(adc_dev);
 
+	if (ret)
+		return ret;
+
 	if (vbat)
-		*vbat = val_v;
+		/* The result is scan-width wide; bit 15 is not a ready flag. */
+		*vbat = val_v & GENMASK(chan->scan_type.realbits - 1, 0);
 	if (ibat)
 		*ibat = 0;
 
@@ -557,6 +603,7 @@ static const struct mtk_pmic_auxadc_info mt6357_chip_info = {
 	.imp_adc_num = MT6357_IMP_ADC_NUM,
 	.read_imp = mt6358_read_imp,
 	.vref_mV = 1800,
+	.has_thermal_cal = true,
 };
 
 static const struct mtk_pmic_auxadc_info mt6358_chip_info = {
@@ -700,7 +747,9 @@ static int mt6359_auxadc_read_adc(struct mt6359_auxadc *adc_dev,
 	const struct mtk_pmic_auxadc_info *cinfo = adc_dev->chip_info;
 	const struct mtk_pmic_auxadc_chan *desc = &cinfo->desc[chan->scan_index];
 	struct regmap *regmap = adc_dev->regmap;
-	int ret, adc_stop_err;
+	bool mt6357_dcxo = cinfo == &mt6357_chip_info &&
+			   chan->scan_index == PMIC_AUXADC_CHAN_DCXO_TEMP;
+	int ret, adc_stop_err, mux_err;
 	u8 ext_sel;
 	u32 val;
 
@@ -726,12 +775,31 @@ static int mt6359_auxadc_read_adc(struct mt6359_auxadc *adc_dev,
 	 * read attempt will return -ETIMEDOUT and, for models that support it,
 	 * reset will be triggered.
 	 */
+	if (mt6357_dcxo) {
+		ret = regmap_update_bits(regmap, MT6357_AUXADC_DCXO_MDRT_2,
+					 MT6357_AUXADC_DCXO_CH4_MUX_AP,
+					 MT6357_AUXADC_DCXO_CH4_MUX_AP);
+		if (ret)
+			return ret;
+	}
+
 	ret = mt6359_auxadc_sample_adc_val(adc_dev, chan, &val);
 
 	adc_stop_err = regmap_write(regmap, cinfo->regs[desc->req_idx], 0);
 	if (adc_stop_err) {
 		dev_warn(adc_dev->dev, "Could not stop the ADC: %d\n,", adc_stop_err);
 		adc_dev->timed_out = true;
+	}
+
+	if (mt6357_dcxo) {
+		mux_err = regmap_update_bits(regmap, MT6357_AUXADC_DCXO_MDRT_2,
+					     MT6357_AUXADC_DCXO_CH4_MUX_AP, 0);
+		if (mux_err) {
+			dev_warn(adc_dev->dev, "Could not clear DCXO mux: %d\n",
+				 mux_err);
+			if (!ret)
+				ret = mux_err;
+		}
 	}
 
 	/* If any sampling error occurred, the retrieved value is invalid */
@@ -759,6 +827,47 @@ static int mt6359_auxadc_read_label(struct iio_dev *indio_dev,
 	return sysfs_emit(label, "%s\n", chan->datasheet_name);
 }
 
+static int mt6357_auxadc_temp_processed(struct mt6359_auxadc *adc_dev,
+					const struct iio_chan_spec *chan,
+					int *val)
+{
+	const struct mtk_pmic_auxadc_info *cinfo = adc_dev->chip_info;
+	const struct mt6357_thermal_cal *cal = &adc_dev->cal;
+	s64 slope, delta_uv;
+	u32 factor, o_vts;
+	int raw, ret;
+
+	switch (chan->scan_index) {
+	case PMIC_AUXADC_CHAN_CHIP_TEMP:
+		factor = 1681;
+		o_vts = cal->o_vts_chip;
+		break;
+	case PMIC_AUXADC_CHAN_VCORE_TEMP:
+		factor = 1863;
+		o_vts = cal->o_vts_vcore;
+		break;
+	case PMIC_AUXADC_CHAN_VPROC_TEMP:
+		factor = 1863;
+		o_vts = cal->o_vts_vproc;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	scoped_guard(mutex, &adc_dev->lock) {
+		ret = mt6359_auxadc_read_adc(adc_dev, chan, &raw);
+	}
+	if (ret)
+		return ret;
+
+	slope = factor + (cal->o_slope_sign ? -(s64)cal->o_slope * 10 :
+					      (s64)cal->o_slope * 10);
+	delta_uv = div_s64(((s64)o_vts - raw) * cinfo->vref_mV * 1000, 4096);
+	*val = cal->degc_cali * 500 + div_s64(delta_uv * 1000, slope);
+
+	return IIO_VAL_INT;
+}
+
 static int mt6359_auxadc_read_raw(struct iio_dev *indio_dev,
 				  const struct iio_chan_spec *chan,
 				  int *val, int *val2, long mask)
@@ -768,14 +877,15 @@ static int mt6359_auxadc_read_raw(struct iio_dev *indio_dev,
 	const struct mtk_pmic_auxadc_chan *desc = &cinfo->desc[chan->scan_index];
 	int ret;
 
+	if (mask == IIO_CHAN_INFO_PROCESSED)
+		return mt6357_auxadc_temp_processed(adc_dev, chan, val);
+
 	if (mask == IIO_CHAN_INFO_SCALE) {
 		*val = desc->r_ratio.numerator * cinfo->vref_mV;
-
 		if (desc->r_ratio.denominator > 1) {
 			*val2 = desc->r_ratio.denominator;
 			return IIO_VAL_FRACTIONAL;
 		}
-
 		return IIO_VAL_INT;
 	}
 
@@ -822,6 +932,73 @@ static const struct iio_info mt6359_auxadc_iio_info = {
 	.read_label = mt6359_auxadc_read_label,
 	.read_raw = mt6359_auxadc_read_raw,
 };
+
+static void mt6357_auxadc_set_default_cal(struct mt6359_auxadc *adc_dev)
+{
+	struct mt6357_thermal_cal *cal = &adc_dev->cal;
+
+	cal->o_vts_chip = 1600;
+	cal->o_vts_vcore = 1600;
+	cal->o_vts_vproc = 1600;
+	cal->degc_cali = 50;
+	cal->o_slope = 0;
+	cal->o_slope_sign = false;
+}
+
+static int mt6357_auxadc_read_thermal_cal(struct mt6359_auxadc *adc_dev)
+{
+	struct mt6357_thermal_cal *cal = &adc_dev->cal;
+	u32 elr6, elr7, elr8, elr9, elr10, elr11;
+	bool cali_en;
+	int ret;
+
+	mt6357_auxadc_set_default_cal(adc_dev);
+
+	ret = regmap_read(adc_dev->regmap, MT6357_AUXADC_DIG_3_ELR6, &elr6);
+	if (ret)
+		goto out;
+	ret = regmap_read(adc_dev->regmap, MT6357_AUXADC_DIG_3_ELR7, &elr7);
+	if (ret)
+		goto out;
+	ret = regmap_read(adc_dev->regmap, MT6357_AUXADC_DIG_3_ELR8, &elr8);
+	if (ret)
+		goto out;
+	ret = regmap_read(adc_dev->regmap, MT6357_AUXADC_DIG_3_ELR9, &elr9);
+	if (ret)
+		goto out;
+	ret = regmap_read(adc_dev->regmap, MT6357_AUXADC_DIG_3_ELR10, &elr10);
+	if (ret)
+		goto out;
+	ret = regmap_read(adc_dev->regmap, MT6357_AUXADC_DIG_3_ELR11, &elr11);
+	if (ret)
+		goto out;
+
+	cali_en = !!(elr6 & BIT(8));
+	cal->degc_cali = FIELD_GET(GENMASK(5, 0), elr6);
+	cal->o_vts_chip = FIELD_GET(GENMASK(12, 0), elr7);
+	cal->o_slope = FIELD_GET(GENMASK(5, 0), elr8);
+	cal->o_slope_sign = !!(elr8 & BIT(8));
+	cal->o_vts_vcore = FIELD_GET(GENMASK(12, 0), elr10);
+	cal->o_vts_vproc = FIELD_GET(GENMASK(12, 0), elr11);
+
+	if (!(elr9 & BIT(4)))
+		cal->o_slope = 0;
+
+	if (!cali_en)
+		mt6357_auxadc_set_default_cal(adc_dev);
+
+	if (cal->degc_cali < 38 || cal->degc_cali > 60)
+		cal->degc_cali = 53;
+
+out:
+	dev_info(adc_dev->dev,
+		 "thermal cal%s: degc_cali=%u o_vts=%u/%u/%u o_slope=%u sign=%u\n",
+		 ret ? " (default)" : "", cal->degc_cali, cal->o_vts_chip,
+		 cal->o_vts_vcore, cal->o_vts_vproc, cal->o_slope,
+		 cal->o_slope_sign);
+
+	return 0;
+}
 
 static int mt6359_auxadc_probe(struct platform_device *pdev)
 {
@@ -870,6 +1047,9 @@ static int mt6359_auxadc_probe(struct platform_device *pdev)
 	mutex_init(&adc_dev->lock);
 
 	mt6359_auxadc_reset(adc_dev);
+
+	if (chip_info->has_thermal_cal)
+		mt6357_auxadc_read_thermal_cal(adc_dev);
 
 	indio_dev->name = adc_dev->chip_info->model_name;
 	indio_dev->info = &mt6359_auxadc_iio_info;
