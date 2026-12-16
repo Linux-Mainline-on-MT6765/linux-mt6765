@@ -29,6 +29,9 @@ powervr-y := \
 	pvr_vm.o \
 	pvr_vm_mips.o
 
+powervr-$(CONFIG_PM_DEVFREQ) += \
+	pvr_devfreq.o
+
 powervr-$(CONFIG_DEBUG_FS) += \
 	pvr_debugfs.o
 

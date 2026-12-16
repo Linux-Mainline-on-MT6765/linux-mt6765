@@ -6,6 +6,7 @@
 
 #include "pvr_ccb.h"
 #include "pvr_device_info.h"
+#include "pvr_devfreq.h"
 #include "pvr_fw.h"
 #include "pvr_rogue_fwif_stream.h"
 #include "pvr_stream.h"
@@ -14,6 +15,9 @@
 #include <drm/drm_file.h>
 #include <drm/drm_mm.h>
 
+#include <uapi/drm/pvr_drm.h>
+
+#include <linux/atomic.h>
 #include <linux/bits.h>
 #include <linux/compiler_attributes.h>
 #include <linux/compiler_types.h>
@@ -21,6 +25,7 @@
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/kernel.h>
+#include <linux/kref.h>
 #include <linux/math.h>
 #include <linux/mutex.h>
 #include <linux/spinlock_types.h>
@@ -176,6 +181,9 @@ struct pvr_device {
 	/** @irq: IRQ number. */
 	int irq;
 
+	/** @devfreq: Device frequency scaling data. */
+	struct pvr_devfreq devfreq;
+
 	/** @fwccb: Firmware CCB. */
 	struct pvr_ccb fwccb;
 
@@ -259,6 +267,17 @@ struct pvr_device {
 	} watchdog;
 
 	/**
+	 * @idle_retry: Delayed work retrying runtime autosuspend.
+	 *
+	 * The firmware can take a short while to report that it is idle. When
+	 * the runtime idle callback runs before that happens, the runtime PM
+	 * core does not retry autosuspend because the usage counter is zero.
+	 * This work retries until the firmware is idle, at which point it
+	 * requests an autosuspend.
+	 */
+	struct delayed_work idle_retry;
+
+	/**
 	 * @kccb: Circular buffer for communications with firmware.
 	 */
 	struct {
@@ -339,6 +358,47 @@ struct pvr_device {
 };
 
 /**
+ * struct pvr_file_stats - Per-file statistics shared with the file's contexts
+ * @ref_count: Reference count for this structure.
+ * @engine_ns: Time jobs spent running on each engine, in nanoseconds.
+ *
+ * Jobs can outlive the &struct pvr_file they were submitted from, so the
+ * counters cannot live in &struct pvr_file directly. Contexts take a reference
+ * on this object, which keeps the counters around until the last job holding a
+ * context reference has been released.
+ */
+struct pvr_file_stats {
+	struct kref ref_count;
+	atomic64_t engine_ns[DRM_PVR_JOB_TYPE_TRANSFER_FRAG + 1];
+};
+
+static_assert(DRM_PVR_JOB_TYPE_GEOMETRY == 0);
+static_assert(DRM_PVR_JOB_TYPE_FRAGMENT == 1);
+static_assert(DRM_PVR_JOB_TYPE_COMPUTE == 2);
+static_assert(DRM_PVR_JOB_TYPE_TRANSFER_FRAG == 3);
+
+/**
+ * pvr_file_stats_get() - Take an additional reference on per-file statistics
+ * @stats: Statistics object.
+ *
+ * Call pvr_file_stats_put() to release.
+ *
+ * Returns:
+ *  * The requested statistics object on success, or
+ *  * %NULL if no statistics object was passed.
+ */
+static __always_inline struct pvr_file_stats *
+pvr_file_stats_get(struct pvr_file_stats *stats)
+{
+	if (stats)
+		kref_get(&stats->ref_count);
+
+	return stats;
+}
+
+void pvr_file_stats_put(struct pvr_file_stats *stats);
+
+/**
  * struct pvr_file - powervr-specific data to be assigned to &struct
  * drm_file.driver_priv
  */
@@ -355,6 +415,13 @@ struct pvr_file {
 	 * associated device. Saves on repeated calls to to_pvr_device().
 	 */
 	struct pvr_device *pvr_dev;
+
+	/**
+	 * @stats: Per-file job statistics.
+	 *
+	 * Shared with the contexts created by this file.
+	 */
+	struct pvr_file_stats *stats;
 
 	/**
 	 * @ctx_handles: Array of contexts belonging to this file. Array members

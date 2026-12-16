@@ -4,6 +4,7 @@
 #include "pvr_context.h"
 #include "pvr_debugfs.h"
 #include "pvr_device.h"
+#include "pvr_devfreq.h"
 #include "pvr_drv.h"
 #include "pvr_free_list.h"
 #include "pvr_gem.h"
@@ -24,7 +25,10 @@
 #include <drm/drm_file.h>
 #include <drm/drm_gem.h>
 #include <drm/drm_ioctl.h>
+#include <drm/drm_print.h>
 
+#include <linux/atomic.h>
+#include <linux/clk.h>
 #include <linux/err.h>
 #include <linux/export.h>
 #include <linux/fs.h>
@@ -46,6 +50,7 @@
  * * AXE-1-16M (33.15.11.3)
  * * BXM-4-64 MC1 (36.52.104.182)
  * * BXS-4-64 MC1 (36.53.104.796)
+ * * GE8320 (22.87.104.18)
  */
 
 /**
@@ -1320,6 +1325,14 @@ pvr_drm_driver_open(struct drm_device *drm_dev, struct drm_file *file)
 	if (!pvr_file)
 		return -ENOMEM;
 
+	pvr_file->stats = kzalloc_obj(*pvr_file->stats);
+	if (!pvr_file->stats) {
+		kfree(pvr_file);
+		return -ENOMEM;
+	}
+
+	kref_init(&pvr_file->stats->ref_count);
+
 	/*
 	 * Store reference to base DRM file private data for use by
 	 * from_pvr_file.
@@ -1372,17 +1385,59 @@ pvr_drm_driver_postclose(__always_unused struct drm_device *drm_dev,
 	pvr_destroy_hwrt_datasets_for_file(pvr_file);
 	pvr_destroy_vm_contexts_for_file(pvr_file);
 
+	pvr_file_stats_put(pvr_file->stats);
+
 	kfree(pvr_file);
 	file->driver_priv = NULL;
 }
 
-DEFINE_DRM_GEM_FOPS(pvr_drm_driver_fops);
+static const char *const pvr_engine_names[] = {
+	[DRM_PVR_JOB_TYPE_GEOMETRY] = "geometry",
+	[DRM_PVR_JOB_TYPE_FRAGMENT] = "fragment",
+	[DRM_PVR_JOB_TYPE_COMPUTE] = "compute",
+	[DRM_PVR_JOB_TYPE_TRANSFER_FRAG] = "transfer",
+};
+
+/**
+ * pvr_show_fdinfo() - Print powervr-specific fdinfo
+ * @p: Printer to output to.
+ * @file: DRM file to report on.
+ *
+ * Print the per-engine execution time accumulated for @file, the current GPU
+ * clock frequency and the standard DRM memory statistics.
+ */
+static void
+pvr_show_fdinfo(struct drm_printer *p, struct drm_file *file)
+{
+	struct pvr_file *pvr_file = to_pvr_file(file);
+	struct pvr_device *pvr_dev = pvr_file->pvr_dev;
+	unsigned long freq;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(pvr_engine_names); i++) {
+		drm_printf(p, "drm-engine-%s:\t%llu ns\n", pvr_engine_names[i],
+			   (u64)atomic64_read(&pvr_file->stats->engine_ns[i]));
+	}
+
+	freq = clk_get_rate(pvr_dev->core_clk);
+	if (freq)
+		drm_printf(p, "drm-curfreq-core:\t%lu Hz\n", freq);
+
+	drm_show_memory_stats(p, file);
+}
+
+static const struct file_operations pvr_drm_driver_fops = {
+	.owner = THIS_MODULE,
+	DRM_GEM_FOPS,
+	.show_fdinfo = drm_show_fdinfo,
+};
 
 static struct drm_driver pvr_drm_driver = {
 	.driver_features = DRIVER_GEM | DRIVER_RENDER |
 			   DRIVER_SYNCOBJ | DRIVER_SYNCOBJ_TIMELINE,
 	.open = pvr_drm_driver_open,
 	.postclose = pvr_drm_driver_postclose,
+	.show_fdinfo = pvr_show_fdinfo,
 	.ioctls = pvr_drm_driver_ioctls,
 	.num_ioctls = ARRAY_SIZE(pvr_drm_driver_ioctls),
 	.fops = &pvr_drm_driver_fops,
@@ -1439,14 +1494,21 @@ pvr_probe(struct platform_device *plat_dev)
 	if (err)
 		goto err_watchdog_fini;
 
-	err = drm_dev_register(drm_dev, 0);
+	err = pvr_devfreq_init(pvr_dev);
 	if (err)
 		goto err_device_fini;
+
+	err = drm_dev_register(drm_dev, 0);
+	if (err)
+		goto err_devfreq_fini;
 
 	xa_init_flags(&pvr_dev->free_list_ids, XA_FLAGS_ALLOC1);
 	xa_init_flags(&pvr_dev->job_ids, XA_FLAGS_ALLOC1);
 
 	return 0;
+
+err_devfreq_fini:
+	pvr_devfreq_fini(pvr_dev);
 
 err_device_fini:
 	pvr_device_fini(pvr_dev);
@@ -1475,7 +1537,17 @@ static void pvr_remove(struct platform_device *plat_dev)
 	xa_destroy(&pvr_dev->job_ids);
 	xa_destroy(&pvr_dev->free_list_ids);
 
+	pvr_devfreq_fini(pvr_dev);
+
 	pm_runtime_suspend(drm_dev->dev);
+
+	/*
+	 * Stop the autosuspend retry before the firmware structures are torn
+	 * down: the worker dereferences fw_dev.fwif_sysdata through
+	 * pvr_power_is_idle().
+	 */
+	cancel_delayed_work_sync(&pvr_dev->idle_retry);
+
 	pvr_device_fini(pvr_dev);
 	drm_dev_unplug(drm_dev);
 	pvr_watchdog_fini(pvr_dev);
@@ -1515,8 +1587,45 @@ static const struct of_device_id dt_match[] = {
 };
 MODULE_DEVICE_TABLE(of, dt_match);
 
+static int pvr_pm_suspend(struct device *dev)
+{
+	struct platform_device *plat_dev = to_platform_device(dev);
+	struct drm_device *drm_dev = platform_get_drvdata(plat_dev);
+	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
+	int err;
+
+	pvr_devfreq_suspend(pvr_dev);
+
+	cancel_delayed_work_sync(&pvr_dev->idle_retry);
+
+	err = pm_runtime_force_suspend(dev);
+	if (err) {
+		pvr_devfreq_resume(pvr_dev);
+		return err;
+	}
+
+	return 0;
+}
+
+static int pvr_pm_resume(struct device *dev)
+{
+	struct platform_device *plat_dev = to_platform_device(dev);
+	struct drm_device *drm_dev = platform_get_drvdata(plat_dev);
+	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
+	int err;
+
+	err = pm_runtime_force_resume(dev);
+	if (err)
+		return err;
+
+	pvr_devfreq_resume(pvr_dev);
+
+	return 0;
+}
+
 static const struct dev_pm_ops pvr_pm_ops = {
 	RUNTIME_PM_OPS(pvr_power_device_suspend, pvr_power_device_resume, pvr_power_device_idle)
+	SYSTEM_SLEEP_PM_OPS(pvr_pm_suspend, pvr_pm_resume)
 };
 
 static struct platform_driver pvr_driver = {
@@ -1534,6 +1643,7 @@ MODULE_AUTHOR("Imagination Technologies Ltd.");
 MODULE_DESCRIPTION(PVR_DRIVER_DESC);
 MODULE_LICENSE("Dual MIT/GPL");
 MODULE_IMPORT_NS("DMA_BUF");
+MODULE_FIRMWARE("powervr/rogue_22.87.104.18_v1.fw");
 MODULE_FIRMWARE("powervr/rogue_33.15.11.3_v1.fw");
 MODULE_FIRMWARE("powervr/rogue_36.52.104.182_v1.fw");
 MODULE_FIRMWARE("powervr/rogue_36.53.104.796_v1.fw");
