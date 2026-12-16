@@ -55,8 +55,18 @@ properties:
               - mediatek,mt6755-evb
           - const: mediatek,mt6755
       - items:
+          - const: lenovo,tbx306x
+          - const: mediatek,mt8768
+          - const: mediatek,mt6765
+      - items:
+          - const: tcl,cruze-pro
+          - const: mediatek,mt6762
+          - const: mediatek,mt6765
+      - items:
           - enum:
+              - lenovo,tab-m10-fhd-plus
               - mediatek,mt6765-evb
+              - realme,rmx2180
           - const: mediatek,mt6765
       - items:
           - enum:
