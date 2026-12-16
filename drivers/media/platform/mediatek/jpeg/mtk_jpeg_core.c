@@ -1276,10 +1276,8 @@ static int mtk_jpeg_single_core_init(struct platform_device *pdev,
 	ret = devm_clk_bulk_get(jpeg->dev,
 				jpeg->variant->num_clks,
 				jpeg->variant->clks);
-	if (ret) {
-		dev_err(&pdev->dev, "Failed to init clk\n");
-		return ret;
-	}
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret, "Failed to init clk\n");
 
 	return 0;
 }
@@ -1315,10 +1313,9 @@ static int mtk_jpeg_probe(struct platform_device *pdev)
 
 	if (!jpeg->variant->multi_core) {
 		ret = mtk_jpeg_single_core_init(pdev, jpeg);
-		if (ret) {
-			v4l2_err(&jpeg->v4l2_dev, "mtk_jpeg_single_core_init failed.");
-			return -EINVAL;
-		}
+		if (ret)
+			return dev_err_probe(&pdev->dev, ret,
+					     "mtk_jpeg_single_core_init failed\n");
 	} else {
 		init_waitqueue_head(&jpeg->hw_wq);
 
