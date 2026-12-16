@@ -230,7 +230,7 @@ static int __power_supply_populate_supplied_from(struct power_supply *epsy,
 		if (IS_ERR(np))
 			break;
 
-		if (np == epsy->dev.fwnode) {
+		if (np == epsy->dev.fwnode && !psy->supplied_from[i - 1]) {
 			name = devm_kstrdup_const(&psy->dev, epsy->desc->name,
 						  GFP_KERNEL);
 			if (!name) {
