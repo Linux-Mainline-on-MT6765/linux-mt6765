@@ -771,11 +771,10 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 };
 
 &i2c0 {
+status = "okay";
+	clock-frequency = <100000>;
 	pinctrl-names = "default";
 	pinctrl-0 = <&i2c0_pins>;
-	clock-div = <1>;
-	clock-frequency = <400000>;
-	status = "okay";
 
 	touchscreen@48 {
 		compatible = "himax,hx83102e";
