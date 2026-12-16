@@ -174,13 +174,15 @@ static int mtk_mipi_tx_probe(struct platform_device *pdev)
 
 	mipi_tx->dev = dev;
 
-	mtk_mipi_tx_get_calibration_datal(mipi_tx);
+	if (!mipi_tx->driver_data->preserve_lane_impedance)
+		mtk_mipi_tx_get_calibration_datal(mipi_tx);
 
 	return devm_of_clk_add_hw_provider(dev, of_clk_hw_simple_get, &mipi_tx->pll_hw);
 }
 
 static const struct of_device_id mtk_mipi_tx_match[] = {
 	{ .compatible = "mediatek,mt2701-mipi-tx", .data = &mt2701_mipitx_data },
+	{ .compatible = "mediatek,mt6765-mipi-tx", .data = &mt6765_mipitx_data },
 	{ .compatible = "mediatek,mt8173-mipi-tx", .data = &mt8173_mipitx_data },
 	{ .compatible = "mediatek,mt8183-mipi-tx", .data = &mt8183_mipitx_data },
 	{ .compatible = "mediatek,mt8196-mipi-tx", .data = &mt8196_mipitx_data },

@@ -44,7 +44,15 @@
 #define RG_DSI_PLL_EN			BIT(4)
 #define RG_DSI_PLL_POSDIV		GENMASK(10, 8)
 
-static int mtk_mipi_tx_pll_enable(struct clk_hw *hw)
+static void mtk_mipi_tx_pll_delay(struct mtk_mipi_tx *mipi_tx, bool can_sleep)
+{
+	if (can_sleep)
+		usleep_range(1000, 1500);
+	else
+		udelay(1);
+}
+
+static int mtk_mipi_tx_pll_enable_common(struct clk_hw *hw, bool can_sleep)
 {
 	struct mtk_mipi_tx *mipi_tx = mtk_mipi_tx_from_clk_hw(hw);
 	void __iomem *base = mipi_tx->regs;
@@ -76,14 +84,26 @@ static int mtk_mipi_tx_pll_enable(struct clk_hw *hw)
 
 	mtk_phy_set_bits(base + MIPITX_PLL_PWR, AD_DSI_PLL_SDM_PWR_ON);
 	mtk_phy_clear_bits(base + MIPITX_PLL_CON1, RG_DSI_PLL_EN);
-	udelay(1);
+	mtk_mipi_tx_pll_delay(mipi_tx, can_sleep);
 	mtk_phy_clear_bits(base + MIPITX_PLL_PWR, AD_DSI_PLL_SDM_ISO_EN);
 	pcw = div_u64(((u64)mipi_tx->data_rate * txdiv) << 24, 26000000);
 	writel(pcw, base + MIPITX_PLL_CON0);
 	mtk_phy_update_field(base + MIPITX_PLL_CON1, RG_DSI_PLL_POSDIV, txdiv0);
+	if (can_sleep)
+		usleep_range(1000, 1500);
 	mtk_phy_set_bits(base + MIPITX_PLL_CON1, RG_DSI_PLL_EN);
 
 	return 0;
+}
+
+static int mtk_mipi_tx_pll_enable(struct clk_hw *hw)
+{
+	return mtk_mipi_tx_pll_enable_common(hw, false);
+}
+
+static int mtk_mipi_tx_pll_prepare(struct clk_hw *hw)
+{
+	return mtk_mipi_tx_pll_enable_common(hw, true);
 }
 
 static void mtk_mipi_tx_pll_disable(struct clk_hw *hw)
@@ -105,9 +125,22 @@ static int mtk_mipi_tx_pll_determine_rate(struct clk_hw *hw,
 	return 0;
 }
 
-static const struct clk_ops mtk_mipi_tx_pll_ops = {
+static const struct clk_ops mt8183_mipi_tx_pll_ops = {
 	.enable = mtk_mipi_tx_pll_enable,
 	.disable = mtk_mipi_tx_pll_disable,
+	.determine_rate = mtk_mipi_tx_pll_determine_rate,
+	.set_rate = mtk_mipi_tx_pll_set_rate,
+	.recalc_rate = mtk_mipi_tx_pll_recalc_rate,
+};
+
+/*
+ * MT6765 needs 1 ms sleeps around the vendor PLL sequence.  Clock enable
+ * callbacks run under the CCF atomic enable lock, so use prepare/unprepare
+ * (sleepable context) instead of enable/disable for this variant.
+ */
+static const struct clk_ops mt6765_mipi_tx_pll_ops = {
+	.prepare = mtk_mipi_tx_pll_prepare,
+	.unprepare = mtk_mipi_tx_pll_disable,
 	.determine_rate = mtk_mipi_tx_pll_determine_rate,
 	.set_rate = mtk_mipi_tx_pll_set_rate,
 	.recalc_rate = mtk_mipi_tx_pll_recalc_rate,
@@ -129,6 +162,63 @@ static void mtk_mipi_tx_config_calibration_data(struct mtk_mipi_tx *mipi_tx)
 				MIPITX_D2P_RTCODE * (i + 1) + j * 4,
 				1, mipi_tx->rt_code[i] >> j & 1);
 	}
+}
+
+static void mtk_mipi_tx_read_lane_impedance(struct mtk_mipi_tx *mipi_tx)
+{
+	int i, j;
+
+	for (i = 0; i < 5; i++) {
+		mipi_tx->rt_code[i] = 0;
+		for (j = 0; j < 10; j++)
+			mipi_tx->rt_code[i] |=
+				(readl(mipi_tx->regs +
+				       MIPITX_D2P_RTCODE * (i + 1) + j * 4)
+				 & 1) << j;
+	}
+}
+
+static void mtk_mipi_tx_write_lane_impedance(struct mtk_mipi_tx *mipi_tx)
+{
+	int i, j;
+
+	for (i = 0; i < 5; i++)
+		for (j = 0; j < 10; j++)
+			mtk_phy_update_bits(mipi_tx->regs +
+				MIPITX_D2P_RTCODE * (i + 1) + j * 4,
+				1, (mipi_tx->rt_code[i] >> j) & 1);
+}
+
+static void mtk_mipi_tx_power_on_signal_mt6765(struct phy *phy)
+{
+	struct mtk_mipi_tx *mipi_tx = phy_get_drvdata(phy);
+	void __iomem *base = mipi_tx->regs;
+
+	/*
+	 * LK has already programmed the per-lane impedance.  Read the five
+	 * RTCODE banks and restore only those bits, matching the vendor
+	 * ddp_dsi.c backup/refill sequence.
+	 */
+	mtk_mipi_tx_read_lane_impedance(mipi_tx);
+	mtk_mipi_tx_write_lane_impedance(mipi_tx);
+
+	/* Vendor LANE_CON values: BG_CORE_EN, then BG_CORE/BG_LPF. */
+	writel(0x3fff0180, base + MIPITX_LANE_CON);
+	mdelay(1);
+	writel(0x3fff0080, base + MIPITX_LANE_CON);
+
+	/* Switch OFF each Lane */
+	mtk_phy_clear_bits(base + MIPITX_D0_SW_CTL_EN, DSI_SW_CTL_EN);
+	mtk_phy_clear_bits(base + MIPITX_D1_SW_CTL_EN, DSI_SW_CTL_EN);
+	mtk_phy_clear_bits(base + MIPITX_D2_SW_CTL_EN, DSI_SW_CTL_EN);
+	mtk_phy_clear_bits(base + MIPITX_D3_SW_CTL_EN, DSI_SW_CTL_EN);
+	mtk_phy_clear_bits(base + MIPITX_CK_SW_CTL_EN, DSI_SW_CTL_EN);
+
+	/*
+	 * The vendor ddp_dsi.c does not touch MIPITX_VOLTAGE_SEL, so keep
+	 * the LK-programmed drive strength instead of guessing a value.
+	 */
+	mtk_phy_set_bits(base + MIPITX_CK_CKMODE_EN, DSI_CK_CKMODE_EN);
 }
 
 static void mtk_mipi_tx_power_on_signal(struct phy *phy)
@@ -172,8 +262,32 @@ static void mtk_mipi_tx_power_off_signal(struct phy *phy)
 	writel(RG_DSI_PAD_TIEL_SEL, base + MIPITX_LANE_CON);
 }
 
+static void mtk_mipi_tx_power_off_signal_mt6765(struct phy *phy)
+{
+	struct mtk_mipi_tx *mipi_tx = phy_get_drvdata(phy);
+	void __iomem *base = mipi_tx->regs;
+
+	/* Switch ON each Lane */
+	mtk_phy_set_bits(base + MIPITX_D0_SW_CTL_EN, DSI_SW_CTL_EN);
+	mtk_phy_set_bits(base + MIPITX_D1_SW_CTL_EN, DSI_SW_CTL_EN);
+	mtk_phy_set_bits(base + MIPITX_D2_SW_CTL_EN, DSI_SW_CTL_EN);
+	mtk_phy_set_bits(base + MIPITX_D3_SW_CTL_EN, DSI_SW_CTL_EN);
+	mtk_phy_set_bits(base + MIPITX_CK_SW_CTL_EN, DSI_SW_CTL_EN);
+
+	/* Match the vendor ddp_dsi.c LANE_CON teardown values. */
+	writel(0x3fff0180, base + MIPITX_LANE_CON);
+	writel(0x3fff0100, base + MIPITX_LANE_CON);
+}
+
+const struct mtk_mipitx_data mt6765_mipitx_data = {
+	.mipi_tx_clk_ops = &mt6765_mipi_tx_pll_ops,
+	.mipi_tx_enable_signal = mtk_mipi_tx_power_on_signal_mt6765,
+	.mipi_tx_disable_signal = mtk_mipi_tx_power_off_signal_mt6765,
+	.preserve_lane_impedance = true,
+};
+
 const struct mtk_mipitx_data mt8183_mipitx_data = {
-	.mipi_tx_clk_ops = &mtk_mipi_tx_pll_ops,
+	.mipi_tx_clk_ops = &mt8183_mipi_tx_pll_ops,
 	.mipi_tx_enable_signal = mtk_mipi_tx_power_on_signal,
 	.mipi_tx_disable_signal = mtk_mipi_tx_power_off_signal,
 };
