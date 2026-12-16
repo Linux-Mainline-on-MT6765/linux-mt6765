@@ -1118,10 +1118,10 @@
 	clock-frequency = <100000>;
 	status = "okay";
 
-	/* Front camera: GalaxyCore GC5035 on CSI0 (2-lane). */
-	front_camera: camera-sensor@2d {
+	/* Front camera: GalaxyCore GC5035 on CSI0 (2-lane), 7-bit addr 0x37. */
+	front_camera: camera-sensor@37 {
 		compatible = "galaxycore,gc5035";
-		reg = <0x2d>;
+		reg = <0x37>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&cam1_mclk_pins>;
 		clocks = <&topckgen CLK_TOP_CAMTG1_SEL>;
@@ -1131,6 +1131,7 @@
 		dvdd-supply = <&mt6357_vcamd_reg>;
 		avdd-supply = <&mt6357_vcama_reg>;
 		reset-gpios = <&pio 102 GPIO_ACTIVE_LOW>;
+		pwdn-gpios = <&pio 167 GPIO_ACTIVE_LOW>;
 
 		port {
 			front_camera_out: endpoint {
@@ -1986,6 +1987,13 @@
 };
 
 &camsv1 {
+	/*
+	 * Keep CAMSV on physical DMA: attaching it to M4U initializes the
+	 * shared MMU0 and makes the bootloader-configured display (larb0)
+	 * fault on its unmapped framebuffer. The driver supports physical
+	 * IMGO addresses with its 32-bit DMA mask.
+	 */
+	/delete-property/ iommus;
 	status = "okay";
 
 	ports {
