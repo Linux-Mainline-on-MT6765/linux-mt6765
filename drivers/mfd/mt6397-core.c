@@ -185,11 +185,31 @@ static const struct mfd_cell mt6357_devs[] = {
 		.num_resources = ARRAY_SIZE(mt6357_keys_resources),
 		.resources = mt6357_keys_resources,
 		.of_compatible = "mediatek,mt6357-keys"
-	}, {
-		.name = "mt6357-battery",
-		.of_compatible = "mediatek,mt6357-battery"
 	},
 };
+
+static const struct mfd_cell mt6357_gauge_cells[] = {
+	{ .name = "mt6357-battery", .of_compatible = "mediatek,mt6357-battery" },
+	{ .name = "mt6357-fuel-gauge", .of_compatible = "mediatek,mt6357-fuel-gauge" },
+};
+
+static int mt6357_select_cells(struct device *dev, struct mfd_cell *cells)
+{
+	struct device_node *child;
+	bool battery = false, gauge = false;
+
+	for_each_available_child_of_node(dev->of_node, child) {
+		battery |= of_device_is_compatible(child, "mediatek,mt6357-battery");
+		gauge |= of_device_is_compatible(child, "mediatek,mt6357-fuel-gauge");
+	}
+	if (battery && gauge)
+		return dev_err_probe(dev, -EINVAL, "multiple MT6357 gauges enabled\n");
+
+	/* Retain the legacy battery cell if no gauge node is present. */
+	memcpy(cells, mt6357_devs, sizeof(mt6357_devs));
+	cells[ARRAY_SIZE(mt6357_devs)] = mt6357_gauge_cells[gauge];
+	return 0;
+}
 
 /* MT6331 is always used in combination with MT6332 */
 static const struct mfd_cell mt6331_mt6332_devs[] = {
@@ -361,6 +381,8 @@ static int mt6397_probe(struct platform_device *pdev)
 	unsigned int id = 0;
 	struct mt6397_chip *pmic;
 	const struct chip_data *pmic_core;
+	const struct mfd_cell *cells;
+	int cell_size;
 
 	pmic = devm_kzalloc_obj(&pdev->dev, *pmic);
 	if (!pmic)
@@ -379,6 +401,22 @@ static int mt6397_probe(struct platform_device *pdev)
 	pmic_core = of_device_get_match_data(&pdev->dev);
 	if (!pmic_core)
 		return -ENODEV;
+
+	cells = pmic_core->cells;
+	cell_size = pmic_core->cell_size;
+	if (pmic_core == &mt6357_core) {
+		struct mfd_cell *mt6357_cells;
+
+		cell_size++;
+		mt6357_cells = devm_kcalloc(&pdev->dev, cell_size,
+					    sizeof(*mt6357_cells), GFP_KERNEL);
+		if (!mt6357_cells)
+			return -ENOMEM;
+		ret = mt6357_select_cells(&pdev->dev, mt6357_cells);
+		if (ret)
+			return ret;
+		cells = mt6357_cells;
+	}
 
 	ret = regmap_read(pmic->regmap, pmic_core->cid_addr, &id);
 	if (ret) {
@@ -399,7 +437,7 @@ static int mt6397_probe(struct platform_device *pdev)
 		return ret;
 
 	ret = devm_mfd_add_devices(&pdev->dev, PLATFORM_DEVID_NONE,
-				   pmic_core->cells, pmic_core->cell_size,
+				   cells, cell_size,
 				   NULL, 0, pmic->irq_domain);
 	if (ret) {
 		irq_domain_remove(pmic->irq_domain);
