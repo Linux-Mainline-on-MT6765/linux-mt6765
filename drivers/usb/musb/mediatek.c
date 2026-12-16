@@ -531,8 +531,21 @@ static int mtk_musb_set_mode(struct musb *musb, u8 mode)
 	 * OTG/NONE during probe.
 	 */
 	if (mode == MUSB_OTG && glue->initial_otg) {
+		enum usb_dr_mode default_mode;
+
 		glue->initial_otg = false;
-		return 0;
+		/*
+		 * If no role-switch consumer selected a role yet, fall back to
+		 * role-switch-default-mode (peripheral unless stated otherwise)
+		 * so the gadget still enumerates when the connector driver is
+		 * missing or fails to probe.
+		 */
+		if (glue->role != USB_ROLE_NONE)
+			return 0;
+		default_mode = usb_get_role_switch_default_mode(glue->dev);
+		if (default_mode == USB_DR_MODE_HOST)
+			return mtk_otg_switch_set(glue, USB_ROLE_HOST, false);
+		return mtk_otg_switch_set(glue, USB_ROLE_DEVICE, false);
 	}
 
 	switch (mode) {

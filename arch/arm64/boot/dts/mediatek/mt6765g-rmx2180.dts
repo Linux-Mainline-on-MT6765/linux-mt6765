@@ -1105,6 +1105,43 @@
 	};
 };
 
+&i2c2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c2_pins>;
+	clock-frequency = <100000>;
+	status = "okay";
+};
+
+&i2c4 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c4_pins>;
+	clock-frequency = <100000>;
+	status = "okay";
+
+	/* Front camera: GalaxyCore GC5035 on CSI0 (2-lane). */
+	front_camera: camera-sensor@2d {
+		compatible = "galaxycore,gc5035";
+		reg = <0x2d>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam1_mclk_pins>;
+		clocks = <&topckgen CLK_TOP_CAMTG1_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG1_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_USB20_192M_D8>;
+		dovdd-supply = <&mt6357_vcamio_reg>;
+		dvdd-supply = <&mt6357_vcamd_reg>;
+		avdd-supply = <&mt6357_vcama_reg>;
+		reset-gpios = <&pio 102 GPIO_ACTIVE_LOW>;
+
+		port {
+			front_camera_out: endpoint {
+				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <438000000 219000000>;
+				remote-endpoint = <&seninf1_csi0_in>;
+			};
+		};
+	};
+};
+
 &spi4 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&spi4_pins>;
@@ -1160,6 +1197,11 @@
 		 */
 		input-current-limit-microamp = <2000000>;
 		wakeup-source;
+
+		/* 5 V OTG boost, enabled by the USB connector driver in host mode. */
+		usb_otg_vbus: usb-otg-vbus {
+			regulator-name = "usb_otg_vbus";
+		};
 	};
 };
 
@@ -1232,6 +1274,17 @@
 
 &mt6357_vldo28_reg {
 	regulator-always-on;
+};
+
+/* GC5035 supply levels: AVDD 2.8 V, DVDD 1.2 V (DOVDD fixed 1.8 V). */
+&mt6357_vcama_reg {
+	regulator-min-microvolt = <2800000>;
+	regulator-max-microvolt = <2800000>;
+};
+
+&mt6357_vcamd_reg {
+	regulator-min-microvolt = <1200000>;
+	regulator-max-microvolt = <1200000>;
 };
 
 /* ---- Generic MT6765 blocks (from TB-X606F) ---- */
@@ -1466,6 +1519,14 @@
 		};
 	};
 
+	usb_id_pins: usb-id-pins {
+		pins-id {
+			pinmux = <PINMUX_GPIO41__FUNC_IDDIG>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+
 	pogo_en_pins: pogo-en-pins {
 		pins-pogo {
 			pinmux = <PINMUX_GPIO28__FUNC_GPIO28>;
@@ -1532,6 +1593,31 @@
 			pinmux = <PINMUX_GPIO81__FUNC_SDA1>,
 				 <PINMUX_GPIO84__FUNC_SCL1>;
 			bias-pull-up;
+		};
+	};
+
+	i2c2_pins: i2c2-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO103__FUNC_SCL2>,
+				 <PINMUX_GPIO104__FUNC_SDA2>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+
+	i2c4_pins: i2c4-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO105__FUNC_SCL4>,
+				 <PINMUX_GPIO106__FUNC_SDA4>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+
+	/* Front camera MCLK (CMMCLK1). */
+	cam1_mclk_pins: cam1-mclk-pins {
+		pins {
+			pinmux = <PINMUX_GPIO100__FUNC_CMMCLK1>;
 		};
 	};
 
@@ -1692,8 +1778,20 @@
 
 &usb2 {
 	status = "okay";
-	dr_mode = "peripheral";
+	dr_mode = "otg";
 	maximum-speed = "high-speed";
+	pinctrl-names = "default";
+	pinctrl-0 = <&usb_id_pins>;
+	role-switch-default-mode = "peripheral";
+	usb-role-switch;
+
+	/* ID (GPIO41) pulled high = peripheral (gadget console), low = host. */
+	usb_con: connector {
+		compatible = "gpio-usb-b-connector", "usb-b-connector";
+		type = "micro";
+		id-gpios = <&pio 41 GPIO_ACTIVE_HIGH>;
+		vbus-supply = <&usb_otg_vbus>;
+	};
 };
 
 &u2phy {
@@ -1860,6 +1958,109 @@
 		opp-680000000 {
 			opp-hz = /bits/ 64 <680000000>;
 			opp-microvolt = <800000>;
+		};
+	};
+};
+
+/* ---- Camera: MIPI CSI-2 -> SENINF -> CAMSV raw bypass ---- */
+&camsys {
+	status = "okay";
+};
+
+&smi_common {
+	status = "okay";
+};
+
+&smi_larb3 {
+	status = "okay";
+};
+
+&mipi_csi0 {
+	num-lanes = <2>;
+	status = "okay";
+};
+
+&mipi_csi2 {
+	num-lanes = <4>;
+	status = "okay";
+};
+
+&camsv1 {
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+
+			camsv1_endpoint: endpoint {
+				remote-endpoint = <&seninf_camsv1_endpoint>;
+			};
+		};
+	};
+};
+
+/*
+ * GC5035 sits on CSI0 (SENINF1) with the clock lane on CSI0A_L2 and the
+ * two data lanes on physical lanes <1 3>. SENINF MUX0 (port 4) feeds CAMSV1.
+ */
+&seninf {
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+
+			seninf1_csi0_in: endpoint {
+				clock-lanes = <2>;
+				data-lanes = <1 3>;
+				remote-endpoint = <&front_camera_out>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+		};
+
+		port@2 {
+			reg = <2>;
+		};
+
+		port@3 {
+			reg = <3>;
+		};
+
+		port@4 {
+			reg = <4>;
+
+			seninf_camsv1_endpoint: endpoint {
+				remote-endpoint = <&camsv1_endpoint>;
+			};
+		};
+
+		port@5 {
+			reg = <5>;
+		};
+
+		port@6 {
+			reg = <6>;
+		};
+
+		port@7 {
+			reg = <7>;
+		};
+
+		port@8 {
+			reg = <8>;
+		};
+
+		port@9 {
+			reg = <9>;
 		};
 	};
 };

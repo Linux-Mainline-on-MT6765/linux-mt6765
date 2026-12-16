@@ -53,6 +53,13 @@ properties:
     description: Support role switch. See usb/generic.txt
     type: boolean
 
+  role-switch-default-mode:
+    description: Role used during probe when no role-switch consumer has
+      selected one yet (default peripheral, keeps the gadget available).
+    $ref: /schemas/types.yaml#/definitions/string
+    enum: [host, peripheral]
+    default: peripheral
+
   dr_mode:
     enum:
       - host
