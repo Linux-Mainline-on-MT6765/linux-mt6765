@@ -10,6 +10,7 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/iio/adc/mediatek,mt6357-auxadc.h>
 #include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/mediatek,mt6765-pinfunc.h>
 #include <dt-bindings/thermal/thermal.h>
 
@@ -511,6 +512,26 @@
 		enable-active-high;
 		pinctrl-names = "default";
 		pinctrl-0 = <&pogo_en_pins>;
+	};
+
+	/* Flash/torch LED: GPIO152 = enable/strobe, GPIO153 = flash/torch pin
+	 * (PWM3 function, mainline PWM channel index 3). */
+	flash_led: led-flash {
+		compatible = "realme,rmx2180-flash";
+		pwms = <&pwm0 3 50000>;
+		pinctrl-names = "default", "torch", "pwm", "strobe";
+		pinctrl-0 = <&flash_default_pins>;
+		pinctrl-1 = <&flash_torch_pins>;
+		pinctrl-2 = <&flash_pwm_pins>;
+		pinctrl-3 = <&flash_strobe_pins>;
+
+		led@0 {
+			function = LED_FUNCTION_TORCH;
+			color = <LED_COLOR_ID_WHITE>;
+			led-max-microamp = <400000>;
+			flash-max-microamp = <1000000>;
+			flash-max-timeout-us = <1000000>;
+		};
 	};
 
 	gpio-keys {
@@ -1055,13 +1076,28 @@
 		proximity-near-level = <7000>;
 		status = "okay";
 	};
+
+	/*
+	 * Asahi Kasei AK09918 magnetometer.  Stock sensorhub msensor_1 is
+	 * addr 0x0c with libname "akm" and no EINT (eint_num 0 => polled);
+	 * on this board it ACKs on mainline i2c-1 (stock labels the bus
+	 * i2c_num 0).  ak8975 requires both "vdd" and "vid" supplies; the
+	 * stock overlay has none, so use always-on PMIC LDOs as placeholders
+	 * like the ALS/PS node above.
+	 */
+	magnetometer@c {
+		compatible = "asahi-kasei,ak09918", "asahi-kasei,ak09912";
+		reg = <0x0c>;
+		vdd-supply = <&mt6357_vio28_reg>;
+		vid-supply = <&mt6357_vio18_reg>;
+		status = "okay";
+	};
 };
 
 &spi4 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&spi4_pins>;
 	mediatek,pad-select = <0>;
-	cs-gpios = <&pio 14 GPIO_ACTIVE_LOW>;
 	status = "okay";
 
 	accelerometer@0 {
@@ -1438,6 +1474,52 @@
 		};
 	};
 
+	flash_default_pins: flash-default-pins {
+		pins-en {
+			pinmux = <PINMUX_GPIO152__FUNC_GPIO152>;
+			output-low;
+		};
+
+		pins-flash {
+			pinmux = <PINMUX_GPIO153__FUNC_GPIO153>;
+			output-low;
+		};
+	};
+
+	flash_torch_pins: flash-torch-pins {
+		pins-en {
+			pinmux = <PINMUX_GPIO152__FUNC_GPIO152>;
+			output-low;
+		};
+
+		pins-flash {
+			pinmux = <PINMUX_GPIO153__FUNC_GPIO153>;
+			output-high;
+		};
+	};
+
+	flash_pwm_pins: flash-pwm-pins {
+		pins-en {
+			pinmux = <PINMUX_GPIO152__FUNC_GPIO152>;
+			output-low;
+		};
+
+		pins-flash {
+			pinmux = <PINMUX_GPIO153__FUNC_PWM3>;
+		};
+	};
+
+	flash_strobe_pins: flash-strobe-pins {
+		pins-en {
+			pinmux = <PINMUX_GPIO152__FUNC_GPIO152>;
+			output-high;
+		};
+
+		pins-flash {
+			pinmux = <PINMUX_GPIO153__FUNC_PWM3>;
+		};
+	};
+
 	i2c0_pins: i2c0-pins {
 		pins-bus {
 			pinmux = <PINMUX_GPIO82__FUNC_SDA0>,
@@ -1457,7 +1539,7 @@
 	spi4_pins: spi4-pins {
 		pins-bus {
 			pinmux = <PINMUX_GPIO13__FUNC_SPI4_MI>,
-				 <PINMUX_GPIO14__FUNC_GPIO14>,
+				 <PINMUX_GPIO14__FUNC_SPI4_CSB>,
 				 <PINMUX_GPIO15__FUNC_SPI4_MO>,
 				 <PINMUX_GPIO16__FUNC_SPI4_CLK>;
 			bias-disable;
@@ -1545,6 +1627,10 @@
 	sd-uhs-sdr50;
 	vmmc-supply = <&mt6357_vmch_reg>;
 	vqmmc-supply = <&mt6357_vmc_reg>;
+};
+
+&pwm0 {
+	status = "okay";
 };
 
 &pwm1 {

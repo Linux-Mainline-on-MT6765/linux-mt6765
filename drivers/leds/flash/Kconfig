@@ -114,6 +114,18 @@ config LEDS_RT8515
 	  To compile this driver as a module, choose M here: the module
 	  will be called leds-rt8515.
 
+config LEDS_RMX2180_FLASH
+	tristate "Flash/torch LED support for Realme C15 (RMX2180)"
+	depends on PWM
+	depends on PINCTRL
+	depends on OF
+	depends on V4L2_FLASH_LED_CLASS || !V4L2_FLASH_LED_CLASS
+	help
+	  This option enables support for the flash/torch LED on the
+	  Realme C15 (RMX2180). It is controlled by GPIO152 (enable) and
+	  MT6765 PWM channel 3 on GPIO153, exposing both torch brightness
+	  and flash strobe through the LED flash class.
+
 config LEDS_S2M_FLASH
 	tristate "Samsung S2M series PMICs flash/torch LED support"
 	depends on LEDS_CLASS
