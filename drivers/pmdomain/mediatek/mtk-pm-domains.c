@@ -20,6 +20,7 @@
 
 #include "mt6735-pm-domains.h"
 #include "mt6765-pm-domains.h"
+#include "mt6765-pm-domains-legacy.h"
 #include "mt6795-pm-domains.h"
 #include "mt6858-pm-domains.h"
 #include "mt6893-pm-domains.h"
@@ -73,6 +74,10 @@ struct scpsys_domain {
 	int num_subsys_clks;
 	struct clk_bulk_data *subsys_clks;
 	struct regulator *supply;
+	bool firmware_owned;
+	bool powered_on_by_probe;
+	bool preserve_resources;
+	struct scpsys_domain *parent;
 };
 
 struct scpsys {
@@ -87,22 +92,40 @@ struct scpsys {
 
 #define to_scpsys_domain(gpd) container_of(gpd, struct scpsys_domain, genpd)
 
-static bool scpsys_domain_is_on(struct scpsys_domain *pd)
+static void scpsys_domain_get_status(struct scpsys_domain *pd,
+				     u32 *status, u32 *status2)
 {
 	struct scpsys *scpsys = pd->scpsys;
 	u32 mask = pd->data->sta_mask;
-	u32 status, status2, mask2;
+	u32 mask2;
 
 	mask2 = pd->data->sta2nd_mask ? pd->data->sta2nd_mask : mask;
 
-	regmap_read(scpsys->base, pd->data->pwr_sta_offs, &status);
-	status &= mask;
+	regmap_read(scpsys->base, pd->data->pwr_sta_offs, status);
+	*status &= mask;
 
-	regmap_read(scpsys->base, pd->data->pwr_sta2nd_offs, &status2);
-	status2 &= mask2;
+	regmap_read(scpsys->base, pd->data->pwr_sta2nd_offs, status2);
+	*status2 &= mask2;
+}
+
+static bool scpsys_domain_is_on(struct scpsys_domain *pd)
+{
+	u32 status, status2;
+
+	scpsys_domain_get_status(pd, &status, &status2);
 
 	/* A domain is on when both status bits are set. */
 	return status && status2;
+}
+
+static bool scpsys_domain_is_fully_off(struct scpsys_domain *pd)
+{
+	u32 status, status2;
+
+	scpsys_domain_get_status(pd, &status, &status2);
+
+	/* A domain is fully off only when both status bits are cleared. */
+	return !status && !status2;
 }
 
 static bool scpsys_hwv_domain_is_disable_done(struct scpsys_domain *pd)
@@ -203,7 +226,7 @@ static struct regmap *scpsys_bus_protect_get_regmap(struct scpsys_domain *pd,
 	struct scpsys *scpsys = pd->scpsys;
 	unsigned short block_idx = scpsys->bus_prot_index[bpd->bus_prot_block];
 
-	return scpsys->bus_prot[block_idx];
+	return block_idx == U8_MAX ? NULL : scpsys->bus_prot[block_idx];
 }
 
 static struct regmap *scpsys_bus_protect_get_sta_regmap(struct scpsys_domain *pd,
@@ -212,7 +235,7 @@ static struct regmap *scpsys_bus_protect_get_sta_regmap(struct scpsys_domain *pd
 	struct scpsys *scpsys = pd->scpsys;
 	int block_idx = scpsys->bus_prot_index[bpd->bus_prot_sta_block];
 
-	return scpsys->bus_prot[block_idx];
+	return block_idx == U8_MAX ? NULL : scpsys->bus_prot[block_idx];
 }
 
 static int scpsys_bus_protect_clear(struct scpsys_domain *pd,
@@ -223,6 +246,9 @@ static int scpsys_bus_protect_clear(struct scpsys_domain *pd,
 	u32 sta_mask = bpd->bus_prot_sta_mask;
 	u32 expected_ack;
 	u32 val;
+
+	if (!regmap || !sta_regmap)
+		return -ENODEV;
 
 	expected_ack = (bpd->bus_prot_sta_block == BUS_PROT_BLOCK_INFRA_NAO ? sta_mask : 0);
 
@@ -246,6 +272,9 @@ static int scpsys_bus_protect_set(struct scpsys_domain *pd,
 	struct regmap *regmap = scpsys_bus_protect_get_regmap(pd, bpd);
 	u32 sta_mask = bpd->bus_prot_sta_mask;
 	u32 val;
+
+	if (!regmap || !sta_regmap)
+		return -ENODEV;
 
 	if (bpd->flags & BUS_PROT_REG_UPDATE)
 		regmap_set_bits(regmap, bpd->bus_prot_set, bpd->bus_prot_set_clr_mask);
@@ -454,7 +483,11 @@ static int scpsys_hwv_power_off_internal(struct scpsys_domain *pd)
 	clk_bulk_disable_unprepare(pd->num_subsys_clks, pd->subsys_clks);
 	clk_bulk_disable_unprepare(pd->num_clks, pd->clks);
 
-	scpsys_regulator_disable(pd->supply);
+	ret = scpsys_regulator_disable(pd->supply);
+	if (ret)
+		dev_warn(scpsys->dev,
+			 "%s: failed to disable supply after power off: %d\n",
+			 pd->genpd.name, ret);
 
 	if (MTK_SCPD_CAPS(pd, MTK_SCPD_INFRA_PWR_CTL))
 		scpsys_sec_infra_power_on(false);
@@ -587,12 +620,25 @@ static int scpsys_ctl_pwrseq_off(struct scpsys_domain *pd)
 
 	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_CLK_DIS_BIT);
 	regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_RST_B_BIT);
-	regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_2ND_BIT);
-	regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
 
-	/* wait until PWR_ACK = 0 */
-	ret = readx_poll_timeout(scpsys_domain_is_on, pd, tmp, !tmp, MTK_POLL_DELAY_US,
-				 MTK_POLL_TIMEOUT);
+	if (MTK_SCPD_CAPS(pd, MTK_SCPD_MT6765_DIS_PWRSEQ)) {
+		/* Vendor DIS order: primary PWR_ON first, then PWR_ON_2ND. */
+		regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
+		regmap_clear_bits(scpsys->base, pd->data->ctl_offs,
+				  PWR_ON_2ND_BIT);
+
+		/* Wait until both status registers are clear. */
+		ret = readx_poll_timeout(scpsys_domain_is_fully_off, pd, tmp, tmp,
+					 MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+	} else {
+		regmap_clear_bits(scpsys->base, pd->data->ctl_offs,
+				  PWR_ON_2ND_BIT);
+		regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
+
+		/* wait until PWR_ACK = 0 */
+		ret = readx_poll_timeout(scpsys_domain_is_on, pd, tmp, !tmp,
+					 MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+	}
 	if (ret < 0)
 		return ret;
 
@@ -819,18 +865,78 @@ static int scpsys_power_off_internal(struct scpsys_domain *pd)
 		ret = scpsys_ctl_pwrseq_off(pd);
 
 	if (ret < 0) {
-		/* Re-enable clocks so that next power off doesn't break the refcount */
-		int r = clk_bulk_prepare_enable(pd->num_subsys_clks, pd->subsys_clks);
+		int rollback_ret;
 
-		if (r)
-			dev_warn(scpsys->dev, "Could not re-enable clocks: %d\n", r);
+		if (!MTK_SCPD_CAPS(pd, MTK_SCPD_MT6765_DIS_PWRSEQ)) {
+			/* Preserve the generic rollback for all other domains. */
+			rollback_ret = clk_bulk_prepare_enable(pd->num_subsys_clks,
+							       pd->subsys_clks);
+			if (rollback_ret)
+				dev_warn(scpsys->dev,
+					 "Could not re-enable clocks: %d\n",
+					 rollback_ret);
+			return ret;
+		}
+
+		/*
+		 * MT6765 DIS may have cleared PWR_RST_B/PWR_ON and raised
+		 * PWR_ISO/PWR_CLK_DIS before the failed power-off returned.
+		 * Restore the full power-on state and its bounded acknowledgment
+		 * before touching the MMSYS subsystem clocks.  If the power-on
+		 * acknowledgment fails, no MMSYS MMIO is attempted.
+		 */
+		rollback_ret = scpsys_ctl_pwrseq_on(pd);
+		if (rollback_ret) {
+			dev_warn(scpsys->dev,
+				 "MT6765 DIS rollback power-on failed: %d\n",
+				 rollback_ret);
+			return ret;
+		}
+
+		rollback_ret = scpsys_bus_protect_disable(pd,
+							  BUS_PROT_IGNORE_SUBCLK);
+		if (rollback_ret) {
+			dev_warn(scpsys->dev,
+				 "MT6765 DIS rollback sub-clock unprotect failed: %d\n",
+				 rollback_ret);
+			return ret;
+		}
+
+		/* The power domain is on now, so the MMSYS clocks are safe. */
+		rollback_ret = clk_bulk_prepare_enable(pd->num_subsys_clks,
+						       pd->subsys_clks);
+		if (rollback_ret) {
+			dev_warn(scpsys->dev,
+				 "MT6765 DIS rollback clock enable failed: %d\n",
+				 rollback_ret);
+			return ret;
+		}
+
+		/* Re-enable SRAM before releasing the regular bus protection. */
+		rollback_ret = scpsys_sram_enable(pd);
+		if (rollback_ret) {
+			dev_warn(scpsys->dev,
+				 "MT6765 DIS rollback SRAM enable failed: %d\n",
+				 rollback_ret);
+			return ret;
+		}
+
+		rollback_ret = scpsys_bus_protect_disable(pd, 0);
+		if (rollback_ret)
+			dev_warn(scpsys->dev,
+				 "MT6765 DIS rollback bus unprotect failed: %d\n",
+				 rollback_ret);
 
 		return ret;
 	}
 
 	clk_bulk_disable_unprepare(pd->num_clks, pd->clks);
 
-	scpsys_regulator_disable(pd->supply);
+	ret = scpsys_regulator_disable(pd->supply);
+	if (ret)
+		dev_warn(scpsys->dev,
+			 "%s: failed to disable supply after power off: %d\n",
+			 pd->genpd.name, ret);
 
 	return 0;
 }
@@ -872,6 +978,20 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
 
 		domain_data = &scpsys->soc_data->domains_data[id];
 		hwv_domain_data = NULL;
+		if ((scpsys->soc_data == &mt6765_scpsys_data ||
+		     scpsys->soc_data == &mt6765_scpsys_legacy_data) &&
+		    id == MT6765_POWER_DOMAIN_MD1 &&
+		    (of_machine_is_compatible("lenovo,tb-x606f") ||
+		     of_machine_is_compatible("lenovo,tab-m10-fhd-plus"))) {
+			struct scpsys_domain_data *board_data;
+
+			board_data = devm_kmemdup(scpsys->dev, domain_data,
+						  sizeof(*board_data), GFP_KERNEL);
+			if (!board_data)
+				return ERR_PTR(-ENOMEM);
+			board_data->caps |= MTK_SCPD_KEEP_DEFAULT_OFF;
+			domain_data = board_data;
+		}
 
 		if (domain_data->sta_mask == 0) {
 			dev_err(scpsys->dev, "%pOF: undefined domain id %d\n", node, id);
@@ -900,9 +1020,16 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
 	pd->data = domain_data;
 	pd->hwv_data = hwv_domain_data;
 	pd->scpsys = scpsys;
+	/* LK owns MD1 on these LTE boards; re-sequencing it can wedge the bus. */
+	if ((scpsys->soc_data == &mt6765_scpsys_data ||
+	     scpsys->soc_data == &mt6765_scpsys_legacy_data) &&
+	    id == MT6765_POWER_DOMAIN_MD1 &&
+	    (of_machine_is_compatible("lenovo,tbx306x") ||
+	     of_machine_is_compatible("realme,rmx2180")))
+		pd->firmware_owned = true;
 
 	if (MTK_SCPD_CAPS(pd, MTK_SCPD_DOMAIN_SUPPLY)) {
-		pd->supply = devm_of_regulator_get_optional(scpsys->dev, node, "domain");
+		pd->supply = of_regulator_get_optional(scpsys->dev, node, "domain");
 		if (IS_ERR(pd->supply))
 			return dev_err_cast_probe(scpsys->dev, pd->supply,
 				      "%pOF: failed to get power supply.\n",
@@ -924,14 +1051,18 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
 
 		pd->clks = devm_kzalloc_objs(scpsys->dev, *pd->clks,
 					     pd->num_clks);
-		if (!pd->clks)
-			return ERR_PTR(-ENOMEM);
+		if (!pd->clks) {
+			ret = -ENOMEM;
+			goto err_put_supply;
+		}
 
 		pd->subsys_clks = devm_kzalloc_objs(scpsys->dev,
 						    *pd->subsys_clks,
 						    pd->num_subsys_clks);
-		if (!pd->subsys_clks)
-			return ERR_PTR(-ENOMEM);
+		if (!pd->subsys_clks) {
+			ret = -ENOMEM;
+			goto err_put_supply;
+		}
 
 	}
 
@@ -996,8 +1127,39 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
 		if (domain_is_on)
 			dev_warn(scpsys->dev,
 				 "%pOF: A default off power domain has been ON\n", node);
-	} else if (MTK_SCPD_CAPS(pd, MTK_SCPD_ALWAYS_ON)) {
+	} else if (MTK_SCPD_CAPS(pd, MTK_SCPD_ALWAYS_ON) || pd->firmware_owned) {
 		pd->genpd.flags |= GENPD_FLAG_ALWAYS_ON;
+	}
+
+	/* Firmware framebuffers cannot restore the display pipeline on resume. */
+	if (pd->data == &scpsys_domain_data_mt6765[MT6765_POWER_DOMAIN_DISP] &&
+	    MTK_SCPD_CAPS(pd, MTK_SCPD_MT6765_DIS_PWRSEQ)) {
+		struct device_node *fb = NULL;
+
+		while ((fb = of_find_compatible_node(fb, NULL, "simple-framebuffer"))) {
+			struct of_phandle_args args;
+			bool linked = false;
+
+			if (!of_device_is_available(fb))
+				continue;
+			for (int i = 0; ; i++) {
+				if (of_parse_phandle_with_args(fb, "power-domains",
+							       "#power-domain-cells", i, &args))
+					break;
+				linked = (args.np == scpsys->dev->of_node && args.args_count == 1 &&
+					  args.args[0] == MT6765_POWER_DOMAIN_DISP) ||
+					 args.np == node;
+				of_node_put(args.np);
+				if (linked)
+					break;
+			}
+			if (linked) {
+				pd->genpd.flags |= GENPD_FLAG_ALWAYS_ON;
+				pd->firmware_owned = true;
+				of_node_put(fb);
+				break;
+			}
+		}
 	}
 
 	if (MTK_SCPD_CAPS(pd, MTK_SCPD_ACTIVE_WAKEUP))
@@ -1017,6 +1179,8 @@ err_put_subsys_clocks:
 	clk_bulk_put(pd->num_subsys_clks, pd->subsys_clks);
 err_put_clocks:
 	clk_bulk_put(pd->num_clks, pd->clks);
+err_put_supply:
+	regulator_put(pd->supply);
 	return ERR_PTR(ret);
 }
 
@@ -1063,6 +1227,7 @@ static int scpsys_add_subdomain(struct scpsys *scpsys, struct device_node *paren
 				child_pd->name, parent_pd->name);
 			goto err_put_node;
 		} else {
+			to_scpsys_domain(child_pd)->parent = to_scpsys_domain(parent_pd);
 			dev_dbg(scpsys->dev, "%s add subdomain: %s\n", parent_pd->name,
 				child_pd->name);
 		}
@@ -1075,7 +1240,7 @@ err_put_node:
 	return ret;
 }
 
-static void scpsys_remove_one_domain(struct scpsys_domain *pd, bool powered_on)
+static void scpsys_remove_one_domain(struct scpsys_domain *pd)
 {
 	struct scpsys *scpsys = pd->scpsys;
 	int ret;
@@ -1090,44 +1255,97 @@ static void scpsys_remove_one_domain(struct scpsys_domain *pd, bool powered_on)
 			"failed to remove domain '%s' : %d - state may be inconsistent\n",
 			pd->genpd.name, ret);
 
-	/*
-	 * Domains with MTK_SCPD_KEEP_DEFAULT_OFF are registered as off and were
-	 * never powered on by this driver (nothing can use them before the
-	 * provider is added), so their clocks were never enabled. If the
-	 * bootloader left one on, running the power-off sequence here would
-	 * disable clocks that are not enabled.
-	 */
-	if (MTK_SCPD_CAPS(pd, MTK_SCPD_KEEP_DEFAULT_OFF))
-		goto put_clocks;
-
-	if (powered_on) {
-		if (scpsys->soc_data->type == SCPSYS_MTCMOS_TYPE_HW_VOTER)
-			scpsys_hwv_power_off_internal(pd);
-		else
-			scpsys_power_off_internal(pd);
+	if (pd->preserve_resources) {
+		if (pd->parent)
+			pd->parent->preserve_resources = true;
+		return;
 	}
 
-put_clocks:
+	if (pd->powered_on_by_probe) {
+		if (scpsys->soc_data->type == SCPSYS_MTCMOS_TYPE_HW_VOTER)
+			ret = scpsys_hwv_power_off_internal(pd);
+		else
+			ret = scpsys_power_off_internal(pd);
+		if (ret) {
+			dev_err(scpsys->dev, "%s: cleanup power off failed: %d\n",
+				pd->genpd.name, ret);
+			if (pd->parent)
+				pd->parent->preserve_resources = true;
+			return;
+		}
+	}
+
+	regulator_put(pd->supply);
 	clk_bulk_put(pd->num_clks, pd->clks);
 	clk_bulk_put(pd->num_subsys_clks, pd->subsys_clks);
 }
 
 static void scpsys_domain_cleanup(struct scpsys *scpsys, u8 *domains_idx,
-				  u8 num_probed, u8 num_powered)
+				  u8 num_probed)
 {
 	struct generic_pm_domain *genpd;
-	struct scpsys_domain *pd;
 	int i;
 
 	for (i = num_probed - 1; i >= 0; i--) {
 		u8 pd_idx = domains_idx[i];
 
 		genpd = scpsys->pd_data.domains[pd_idx];
-		if (genpd) {
-			pd = to_scpsys_domain(genpd);
-			scpsys_remove_one_domain(pd, i < num_powered);
+		if (genpd)
+			scpsys_remove_one_domain(to_scpsys_domain(genpd));
+	}
+}
+
+static struct device_node *scpsys_find_property_node(struct device_node *np, const char *property)
+{
+	struct device_node *found;
+
+	if (of_find_property(np, property, NULL))
+		return of_node_get(np);
+
+	for_each_available_child_of_node_scoped(np, child) {
+		found = scpsys_find_property_node(child, property);
+		if (found)
+			return found;
+	}
+
+	return NULL;
+}
+
+static bool mt6765_has_resolved_clock(struct device_node *np, const char *name)
+{
+	struct of_phandle_args clkspec;
+	int idx;
+
+	idx = of_property_match_string(np, "clock-names", name);
+	if (idx < 0)
+		return false;
+
+	if (of_parse_phandle_with_args(np, "clocks", "#clock-cells", idx, &clkspec))
+		return false;
+
+	of_node_put(clkspec.np);
+	return true;
+}
+
+static bool mt6765_has_legacy_domain_layout(struct device_node *np)
+{
+	for_each_available_child_of_node_scoped(np, async) {
+		u32 id;
+
+		if (of_property_read_u32(async, "reg", &id) ||
+		    id != MT6765_POWER_DOMAIN_MFG_ASYNC ||
+		    mt6765_has_resolved_clock(async, "mfg"))
+			continue;
+
+		for_each_available_child_of_node_scoped(async, mfg) {
+			if (!of_property_read_u32(mfg, "reg", &id) &&
+			    id == MT6765_POWER_DOMAIN_MFG &&
+			    mt6765_has_resolved_clock(mfg, "mfg"))
+				return true;
 		}
 	}
+
+	return false;
 }
 
 static int scpsys_get_bus_protection_legacy(struct device *dev, struct scpsys *scpsys)
@@ -1152,8 +1370,7 @@ static int scpsys_get_bus_protection_legacy(struct device *dev, struct scpsys *s
 	 * this makes it then possible to allocate the array of bus_prot
 	 * regmaps and convert all to the new style handling.
 	 */
-	of_node_get(np);
-	node = of_find_node_with_property(np, "mediatek,infracfg");
+	node = scpsys_find_property_node(np, "mediatek,infracfg");
 	if (node) {
 		regmap[0] = syscon_regmap_lookup_by_phandle(node, "mediatek,infracfg");
 		num_regmaps++;
@@ -1169,8 +1386,7 @@ static int scpsys_get_bus_protection_legacy(struct device *dev, struct scpsys *s
 		regmap[0] = NULL;
 	}
 
-	of_node_get(np);
-	node = of_find_node_with_property(np, "mediatek,smi");
+	node = scpsys_find_property_node(np, "mediatek,smi");
 	if (node) {
 		smi_np = of_parse_phandle(node, "mediatek,smi", 0);
 		if (!smi_np) {
@@ -1193,8 +1409,7 @@ static int scpsys_get_bus_protection_legacy(struct device *dev, struct scpsys *s
 		regmap[1] = NULL;
 	}
 
-	of_node_get(np);
-	node = of_find_node_with_property(np, "mediatek,infracfg-nao");
+	node = scpsys_find_property_node(np, "mediatek,infracfg-nao");
 	if (node) {
 		regmap[2] = syscon_regmap_lookup_by_phandle(node, "mediatek,infracfg-nao");
 		num_regmaps++;
@@ -1375,6 +1590,24 @@ static int scpsys_probe(struct platform_device *pdev)
 		return -EINVAL;
 	}
 
+	if (soc == &mt6765_scpsys_data) {
+		struct device_node *infra, *smi;
+
+		infra = scpsys_find_property_node(np, "mediatek,infracfg");
+		smi = scpsys_find_property_node(np, "mediatek,smi");
+		if ((!infra || !smi) &&
+		    (infra || smi || !mt6765_has_legacy_domain_layout(np)) &&
+		    !of_find_property(np, "access-controllers", NULL)) {
+			of_node_put(infra);
+			of_node_put(smi);
+			return dev_err_probe(dev, -EINVAL, "incomplete bus protection maps\n");
+		}
+		if (!infra && !smi && !of_find_property(np, "access-controllers", NULL))
+			soc = &mt6765_scpsys_legacy_data;
+		of_node_put(infra);
+		of_node_put(smi);
+	}
+
 	num_domains = soc->num_domains + soc->num_hwv_domains;
 
 	scpsys = devm_kzalloc_flex(dev, *scpsys, domains, num_domains);
@@ -1394,6 +1627,7 @@ static int scpsys_probe(struct platform_device *pdev)
 	if (!added_pds_idx)
 		return -ENOMEM;
 
+	memset(scpsys->bus_prot_index, U8_MAX, sizeof(scpsys->bus_prot_index));
 	scpsys->dev = dev;
 	scpsys->soc_data = soc;
 
@@ -1442,6 +1676,27 @@ static int scpsys_probe(struct platform_device *pdev)
 		return ret;
 	}
 
+	/* Validate the whole table before changing the state of any domain. */
+	for (int i = 0; i < num_added_pds; i++) {
+		struct scpsys_domain *pd = to_scpsys_domain(scpsys->domains[added_pds_idx[i]]);
+
+		if (!pd->data)
+			continue;
+
+		for (int j = 0; j < SPM_MAX_BUS_PROT_DATA; j++) {
+			const struct scpsys_bus_prot_data *bpd = &pd->data->bp_cfg[j];
+
+			if (!bpd->bus_prot_set_clr_mask)
+				continue;
+			if (!scpsys_bus_protect_get_regmap(pd, bpd) ||
+			    !scpsys_bus_protect_get_sta_regmap(pd, bpd)) {
+				dev_err(dev, "%s: missing bus protection regmap\n", pd->genpd.name);
+				ret = -ENODEV;
+				goto err_cleanup_domains;
+			}
+		}
+	}
+
 	/*
 	 * Initially turn on all domains to make the domains usable
 	 * with !CONFIG_PM and to get the hardware in sync with the
@@ -1456,7 +1711,9 @@ static int scpsys_probe(struct platform_device *pdev)
 		struct scpsys_domain *pd;
 
 		pd = to_scpsys_domain(scpsys->domains[added_pds_idx[num_powered_pds]]);
-		if (MTK_SCPD_CAPS(pd, MTK_SCPD_KEEP_DEFAULT_OFF))
+		if (MTK_SCPD_CAPS(pd, MTK_SCPD_KEEP_DEFAULT_OFF) ||
+		    MTK_SCPD_CAPS(pd, MTK_SCPD_PRESERVE_BOOT_STATE) ||
+		    pd->firmware_owned)
 			continue;
 
 		ret = pd->genpd.power_on(&pd->genpd);
@@ -1465,6 +1722,7 @@ static int scpsys_probe(struct platform_device *pdev)
 				pd->genpd.name, ret);
 			goto err_cleanup_domains;
 		}
+		pd->powered_on_by_probe = true;
 	}
 
 	ret = of_genpd_add_provider_onecell(np, &scpsys->pd_data);
@@ -1477,7 +1735,7 @@ static int scpsys_probe(struct platform_device *pdev)
 	return 0;
 
 err_cleanup_domains:
-	scpsys_domain_cleanup(scpsys, added_pds_idx, num_added_pds, num_powered_pds);
+	scpsys_domain_cleanup(scpsys, added_pds_idx, num_added_pds);
 	return ret;
 }
 

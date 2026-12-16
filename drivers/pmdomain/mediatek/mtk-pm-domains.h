@@ -19,6 +19,8 @@
 #define MTK_SCPD_INFRA_PWR_CTL		BIT(12)
 #define MTK_SCPD_SIMPLE_PWRSEQ		BIT(13)
 #define MTK_SCPD_MODEM_SECURE_PWRSEQ	BIT(14)
+#define MTK_SCPD_MT6765_DIS_PWRSEQ	BIT(15)
+#define MTK_SCPD_PRESERVE_BOOT_STATE	BIT(16)
 #define MTK_SCPD_CAPS(_scpd, _x)	((_scpd)->data ?		\
 					 (_scpd)->data->caps & (_x) :	\
 					 (_scpd)->hwv_data->caps & (_x))
@@ -175,7 +177,7 @@ struct scpsys_domain_data {
 	u32 sram_pdn_ack_bits;
 	int ext_buck_iso_offs;
 	u32 ext_buck_iso_mask;
-	u16 caps;
+	u32 caps;
 	enum scpsys_rtff_type rtff_type;
 	const struct scpsys_bus_prot_data bp_cfg[SPM_MAX_BUS_PROT_DATA];
 	int pwr_sta_offs;
@@ -205,7 +207,7 @@ struct scpsys_hwv_domain_data {
 	u16 clr_sta;
 	u8 setclr_bit;
 	u8 sta_bit;
-	u16 caps;
+	u32 caps;
 };
 
 struct scpsys_soc_data {
