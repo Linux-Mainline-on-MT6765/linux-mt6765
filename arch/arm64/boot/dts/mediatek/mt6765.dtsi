@@ -435,13 +435,8 @@
 
 					power-domain@MT6765_POWER_DOMAIN_VCODEC {
 						reg = <MT6765_POWER_DOMAIN_VCODEC>;
-
-						clocks = <&vcodecsys CLK_VENC_SET1_VENC>,
-							 <&vcodecsys CLK_VENC_SET3_VDEC>,
-							 <&vcodecsys CLK_VENC_SET2_JPGENC>;
-
-						clock-names = "vcodec-0", "vcodec-1", "vcodec-2";
-
+						clocks = <&topckgen CLK_TOP_MM_SEL>;
+						clock-names = "mm";
 						#power-domain-cells = <0>;
 					};
 				};
