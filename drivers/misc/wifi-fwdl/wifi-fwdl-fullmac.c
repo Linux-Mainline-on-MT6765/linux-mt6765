@@ -1772,7 +1772,7 @@ static int wfwdl_tx_data_frame(struct wfwdl *w, const u8 *frame, u32 len,
 	 */
 	put_le16(txd + TX_MAC_TXD_SZ + 12,
 		 (len & WFWD_TXD_LEN_MASK_V2) |
-		 (((frame_dma >> WFWD_TXD_ADDR2_SHIFT) & 0x7) << 12) |
+		 ((frame_dma >> WFWD_TXD_ADDR2_SHIFT) & WFWD_TXD_ADDR2_MASK) |
 		 WFWD_TXD_LEN_ML_V2);
 	/* mac80211 TX status completion matches this sequence in TX_DONE. */
 	sn = atomic_inc_return(&w->mgmt_sn) & WFWD_TX_SN_MASK;
