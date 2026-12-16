@@ -1053,6 +1053,16 @@ config CHARGER_SC2731
 	  Say Y here to enable support for battery charging with SC2731
 	  PMIC chips.
 
+config FUEL_GAUGE_MT6357
+	tristate "MediaTek MT6357 fuel gauge driver"
+	depends on MFD_MT6397
+	depends on IIO
+	help
+	  Say Y here to enable the fuel gauge in the MediaTek MT6357
+	  PMIC. It reports the battery current and a relative charge
+	  counter from the PMIC gauge, and the battery voltage from
+	  the PMIC auxiliary ADC.
+
 config FUEL_GAUGE_SC27XX
 	tristate "Spreadtrum SC27XX fuel gauge driver"
 	depends on MFD_SC27XX_PMIC || COMPILE_TEST
