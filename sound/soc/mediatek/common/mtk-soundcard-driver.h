@@ -53,4 +53,6 @@ int mtk_soundcard_startup(struct snd_pcm_substream *substream,
 int parse_dai_link_info(struct snd_soc_card *card);
 void clean_card_reference(struct snd_soc_card *card);
 int mtk_soundcard_common_probe(struct platform_device *pdev);
+int mtk_soundcard_probe_with_data(struct platform_device *pdev,
+				  const struct mtk_soundcard_pdata *pdata);
 #endif

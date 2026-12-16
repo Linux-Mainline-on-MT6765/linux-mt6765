@@ -129,9 +129,43 @@ void clean_card_reference(struct snd_soc_card *card)
 }
 EXPORT_SYMBOL_GPL(clean_card_reference);
 
-static void mtk_soundcard_put_card_reference(void *data)
+struct mtk_soundcard_link_refs {
+	struct snd_soc_dai_link_component *codecs;
+	unsigned int num_codecs;
+	struct device_node *platform_node;
+};
+
+struct mtk_soundcard_refs {
+	struct snd_soc_card *card;
+	struct device_node *platform;
+	struct device_node *adsp;
+	struct snd_soc_dai_link *links;
+	struct snd_soc_dai_link *original_links;
+	int original_num_links;
+	struct mtk_soundcard_link_refs *saved;
+	int num_links;
+	bool codecs_started;
+};
+
+static void mtk_soundcard_put_refs(void *data)
 {
-	clean_card_reference(data);
+	struct mtk_soundcard_refs *refs = data;
+	int i;
+
+	for (i = 0; i < refs->num_links; i++) {
+		struct snd_soc_dai_link *link = &refs->links[i];
+		struct mtk_soundcard_link_refs *saved = &refs->saved[i];
+
+		if (refs->codecs_started && link->codecs != saved->codecs)
+			snd_soc_of_put_dai_link_codecs(link);
+		link->codecs = saved->codecs;
+		link->num_codecs = saved->num_codecs;
+		link->platforms->of_node = saved->platform_node;
+	}
+	refs->card->dai_link = refs->original_links;
+	refs->card->num_links = refs->original_num_links;
+	of_node_put(refs->adsp);
+	of_node_put(refs->platform);
 }
 
 int mtk_soundcard_startup(struct snd_pcm_substream *substream,
@@ -222,12 +256,13 @@ static int mtk_soundcard_set_topology_name(struct device *dev,
 	return devm_add_action_or_reset(dev, mtk_soundcard_restore_name, saved);
 }
 
-int mtk_soundcard_common_probe(struct platform_device *pdev)
+int mtk_soundcard_probe_with_data(struct platform_device *pdev,
+				  const struct mtk_soundcard_pdata *pdata)
 {
 	struct device_node *platform_node, *adsp_node, *accdet_node;
+	struct mtk_soundcard_refs *refs;
 	struct snd_soc_component *accdet_comp;
 	struct platform_device *accdet_pdev;
-	const struct mtk_soundcard_pdata *pdata;
 	struct mtk_soc_card_data *soc_card_data;
 	struct snd_soc_dai_link *orig_dai_link, *dai_link;
 	struct snd_soc_jack *jacks;
@@ -235,7 +270,6 @@ int mtk_soundcard_common_probe(struct platform_device *pdev)
 	int i, orig_num_links, ret;
 	bool needs_legacy_probe;
 
-	pdata = device_get_match_data(&pdev->dev);
 	if (!pdata)
 		return -EINVAL;
 
@@ -302,10 +336,17 @@ int mtk_soundcard_common_probe(struct platform_device *pdev)
 		of_node_put(accdet_node);
 	}
 
+	refs = devm_kzalloc(&pdev->dev, sizeof(*refs), GFP_KERNEL);
+	if (!refs)
+		return -ENOMEM;
+	refs->card = card;
+	refs->original_links = orig_dai_link;
+	refs->original_num_links = orig_num_links;
 	platform_node = of_parse_phandle(pdev->dev.of_node, "mediatek,platform", 0);
 	if (!platform_node)
 		return dev_err_probe(&pdev->dev, -EINVAL,
 				     "Property mediatek,platform missing or invalid\n");
+	refs->platform = platform_node;
 
 	/* Check if this SoC has an Audio DSP */
 	if (pdata->sof_priv)
@@ -314,14 +355,13 @@ int mtk_soundcard_common_probe(struct platform_device *pdev)
 		adsp_node = NULL;
 
 	if (adsp_node) {
+		refs->adsp = adsp_node;
 		if (of_property_present(pdev->dev.of_node, "mediatek,dai-link")) {
 			ret = mtk_sof_dailink_parse_of(&pdev->dev, card,
 						       "mediatek,dai-link");
 			if (ret) {
-				of_node_put(adsp_node);
-				of_node_put(platform_node);
-				return dev_err_probe(&pdev->dev, ret,
-						     "Cannot parse mediatek,dai-link\n");
+				dev_err_probe(&pdev->dev, ret, "Cannot parse mediatek,dai-link\n");
+				goto err_refs;
 			}
 		}
 
@@ -330,11 +370,8 @@ int mtk_soundcard_common_probe(struct platform_device *pdev)
 		card->late_probe = mtk_sof_card_late_probe;
 
 		ret = mtk_soundcard_set_topology_name(&pdev->dev, card);
-		if (ret) {
-			of_node_put(adsp_node);
-			of_node_put(platform_node);
-			return ret;
-		}
+		if (ret)
+			goto err_refs;
 	}
 
 	/*
@@ -343,6 +380,19 @@ int mtk_soundcard_common_probe(struct platform_device *pdev)
 	 * link is present, we have to make sure that the platforms->of_node
 	 * is not NULL, and set to either ADSP (adsp_node) or AFE (platform_node).
 	 */
+	refs->saved = devm_kcalloc(&pdev->dev, card->num_links,
+				   sizeof(*refs->saved), GFP_KERNEL);
+	if (!refs->saved) {
+		ret = -ENOMEM;
+		goto err_refs;
+	}
+	refs->links = card->dai_link;
+	refs->num_links = card->num_links;
+	for_each_card_prelinks(card, i, dai_link) {
+		refs->saved[i].codecs = dai_link->codecs;
+		refs->saved[i].num_codecs = dai_link->num_codecs;
+		refs->saved[i].platform_node = dai_link->platforms->of_node;
+	}
 	for_each_card_prelinks(card, i, dai_link) {
 		if (adsp_node && !strncmp(dai_link->name, "AFE_SOF", strlen("AFE_SOF")))
 			dai_link->platforms->of_node = adsp_node;
@@ -350,55 +400,45 @@ int mtk_soundcard_common_probe(struct platform_device *pdev)
 			dai_link->platforms->of_node = platform_node;
 	}
 
+	refs->codecs_started = true;
 	if (!needs_legacy_probe) {
 		ret = parse_dai_link_info(card);
 		if (ret)
-			goto err_restore_dais;
-	} else {
-		if (adsp_node)
-			of_node_put(adsp_node);
-		of_node_put(platform_node);
+			goto err_refs;
 	}
 
 	if (pdata->soc_probe) {
 		ret = pdata->soc_probe(soc_card_data, needs_legacy_probe);
-		if (ret) {
-			if (!needs_legacy_probe)
-				clean_card_reference(card);
-			goto err_restore_dais;
-		}
+		if (ret)
+			goto err_refs;
 	}
 	snd_soc_card_set_drvdata(card, soc_card_data);
 
-	ret = devm_snd_soc_register_card(&pdev->dev, card);
+	ret = devm_add_action_or_reset(&pdev->dev, mtk_soundcard_put_refs, refs);
+	if (ret)
+		goto err_restore_dais;
 
-	/*
-	 * When a component is still missing, snd_soc_bind_card() queues the
-	 * card for a later rebind and returns success, so the card is not
-	 * instantiated yet. That rebind reuses this same dai_link array, so
-	 * the codec references parsed from the devicetree must be kept until
-	 * the device is unbound: dropping them leaves both name and of_node
-	 * unset and the rebind fails the dai link sanity check instead.
-	 */
-	if (!needs_legacy_probe) {
-		if (ret || snd_soc_card_is_instantiated(card))
-			clean_card_reference(card);
-		else
-			ret = devm_add_action_or_reset(&pdev->dev,
-						       mtk_soundcard_put_card_reference,
-						       card);
-	}
+	ret = devm_snd_soc_register_card(&pdev->dev, card);
 
 	if (ret) {
 		dev_err_probe(&pdev->dev, ret, "Cannot register card\n");
+		devm_release_action(&pdev->dev, mtk_soundcard_put_refs, refs);
 		goto err_restore_dais;
 	}
 
 	return 0;
 
+err_refs:
+	mtk_soundcard_put_refs(refs);
 err_restore_dais:
 	card->dai_link = orig_dai_link;
 	card->num_links = orig_num_links;
 	return ret;
+}
+EXPORT_SYMBOL_GPL(mtk_soundcard_probe_with_data);
+
+int mtk_soundcard_common_probe(struct platform_device *pdev)
+{
+	return mtk_soundcard_probe_with_data(pdev, device_get_match_data(&pdev->dev));
 }
 EXPORT_SYMBOL_GPL(mtk_soundcard_common_probe);
