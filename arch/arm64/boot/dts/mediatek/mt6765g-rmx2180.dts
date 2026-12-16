@@ -57,6 +57,11 @@
 		reg = <0x0 0x40000000 0x1 0x0>;
 	};
 
+	/* eFuse words from the bootloader's /chosen atag,devinfo property. */
+	devinfo {
+		compatible = "mediatek,mt6765-devinfo";
+	};
+
 	/* CONSYS hardware startup + ROM patch; WMT/STP still lives in userspace. */
 	consys: consys@18002000 {
 		compatible = "mediatek,mt6765-consys";
@@ -1055,7 +1060,12 @@
 	accelerometer@0 {
 		compatible = "bosch,bma253";
 		reg = <0>;
-		spi-max-frequency = <4000000>;
+		spi-max-frequency = <500000>;
+		/* Stock sensorhub gsensor_1 (BMA2x2) uses EINT GPIO12. */
+		interrupt-parent = <&pio>;
+		interrupts = <12 IRQ_TYPE_EDGE_RISING>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&bma253_int_pins>;
 		vdd-supply = <&mt6357_vio28_reg>;
 		vddio-supply = <&mt6357_vio18_reg>;
 		mount-matrix = "0", "-1", "0",
@@ -1164,6 +1174,37 @@
 
 &mt6357_vldo28_reg {
 	regulator-always-on;
+};
+
+/* ---- Generic MT6765 blocks (from TB-X606F) ---- */
+&cqdma {
+	status = "okay";
+};
+
+&devapc {
+	status = "okay";
+};
+
+&rng {
+	status = "okay";
+};
+
+/* The 0x08000000 node is a placeholder; the real eFuse is at 0x11c50000. */
+&soc_data {
+	status = "disabled";
+};
+
+&efuse {
+	/delete-node/ socinfo-data1@4c;
+	/delete-node/ socinfo-data2@60;
+
+	socinfo-data1@7a0 {
+		reg = <0x7a0 0x4>;
+	};
+
+	socinfo-data2@7e0 {
+		reg = <0x7e0 0x4>;
+	};
 };
 
 &pwrap {
@@ -1408,6 +1449,15 @@
 				 <PINMUX_GPIO15__FUNC_SPI4_MO>,
 				 <PINMUX_GPIO16__FUNC_SPI4_CLK>;
 			bias-disable;
+		};
+	};
+
+	bma253_int_pins: bma253-int-pins {
+		pins {
+			pinmux = <PINMUX_GPIO12__FUNC_GPIO12>;
+			input-enable;
+			input-schmitt-enable;
+			bias-pull-down;
 		};
 	};
 

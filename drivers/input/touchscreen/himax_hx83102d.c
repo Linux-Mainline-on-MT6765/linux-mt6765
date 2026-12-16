@@ -21,8 +21,11 @@
 #define HX_CONFIG	0x10000000
 #define HX_FW_NAME	"himax/rmx2180-hx83102d.bin"
 
-#define HX_RELOAD_STATUS0	0x10007010
+#define HX_RELOAD_STATUS0	0x10007f00
 #define HX_RELOAD_STATUS1	0x100072c0
+
+#define HX_MODE_SWITCH		0x10007294
+#define HX_MODE_SWITCH_OFF	0xC30C
 
 struct hx_ts {
 	struct spi_device *spi;
@@ -545,8 +548,32 @@ static int hx_load_image(struct hx_ts *ts, const struct firmware *fw)
 	if (!ret)
 		(void)hx_write_check(ts, "overlay ack", 0x10007ffc, 0x66,
 				     ~0U);
-	if (!ret)
-		(void)hx_write_check(ts, "mode switch", 0x10007294, 0, ~0U);
+	/*
+	 * Vendor himax_mcu_firmware_update_0f(): after the download and the
+	 * overlay handshake, write the mode-switch word from firmware offset
+	 * 0xC30C into SRAM @0x10007294 via fp_write_sram_0f().  Zeroing it
+	 * leaves the MCU out of reporting mode.
+	 */
+	if (!ret) {
+		u32 mode_sw, rb = 0;
+
+		if (fw->size < HX_MODE_SWITCH_OFF + 4) {
+			ret = -EINVAL;
+			goto out;
+		}
+		mode_sw = get_unaligned_le32(fw->data + HX_MODE_SWITCH_OFF);
+		ret = hx_sram_write(ts, HX_MODE_SWITCH,
+				    fw->data + HX_MODE_SWITCH_OFF, 4);
+		pr_info("hx83102d: mode switch @%08x <= %08x (fw+0x%x) write -> %d\n",
+			HX_MODE_SWITCH, mode_sw, HX_MODE_SWITCH_OFF, ret);
+		if (!ret) {
+			if (hx_reg_read(ts, HX_MODE_SWITCH, &rb, sizeof(rb)))
+				pr_info("hx83102d: mode switch readback error\n");
+			else
+				pr_info("hx83102d: mode switch readback %08x %s\n",
+					rb, rb == mode_sw ? "OK" : "MISMATCH");
+		}
+	}
 out:
 	kfree(cfg);
 	return ret;
