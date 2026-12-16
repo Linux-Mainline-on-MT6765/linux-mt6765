@@ -1123,7 +1123,8 @@
 		compatible = "galaxycore,gc5035";
 		reg = <0x37>;
 		pinctrl-names = "default";
-		pinctrl-0 = <&cam1_mclk_pins>;
+		pinctrl-0 = <&cam1_mclk_pins>, <&cam1_avdd_pins>,
+			    <&cam1_mipi_sel_pins>;
 		clocks = <&topckgen CLK_TOP_CAMTG1_SEL>;
 		assigned-clocks = <&topckgen CLK_TOP_CAMTG1_SEL>;
 		assigned-clock-parents = <&topckgen CLK_TOP_USB20_192M_D8>;
@@ -1203,6 +1204,21 @@
 		usb_otg_vbus: usb-otg-vbus {
 			regulator-name = "usb_otg_vbus";
 		};
+	};
+
+	/*
+	 * Loudspeaker smart PA: SIA8101 on i2c5@0x58 (per vendor 206A1
+	 * mt6765-sia81xx.dtsi / LK DTB), reset+OWI on GPIO159, I2S3 on
+	 * GPIO18-20 (GPIO17 = I2S0_DI).  The amp only answers on I2C after
+	 * the OWI enable pulse on GPIO159 (see the driver).
+	 */
+	sia8101: speaker-amp@58 {
+		compatible = "si,sia8101";
+		reg = <0x58>;
+		enable-gpios = <&pio 159 GPIO_ACTIVE_HIGH>;
+		sound-name-prefix = "Speaker Amp";
+		pinctrl-names = "default";
+		pinctrl-0 = <&sia81xx_pins>;
 	};
 };
 
@@ -1347,6 +1363,22 @@
 				 <PINMUX_GPIO49__FUNC_SDA5>;
 			input-enable;
 			bias-pull-up = <MTK_PUPD_SET_R1R0_10>;
+		};
+	};
+
+	/* SIA8101 loudspeaker PA: GPIO159 reset/OWI, I2S3 on GPIO18-20. */
+	sia81xx_pins: sia8101-pins {
+		pins-reset {
+			pinmux = <PINMUX_GPIO159__FUNC_GPIO159>;
+			output-low;
+			bias-disable;
+		};
+
+		pins-i2s {
+			pinmux = <PINMUX_GPIO17__FUNC_I2S0_DI>,
+				 <PINMUX_GPIO18__FUNC_I2S3_BCK>,
+				 <PINMUX_GPIO19__FUNC_I2S3_LRCK>,
+				 <PINMUX_GPIO20__FUNC_I2S3_DO>;
 		};
 	};
 
@@ -1622,6 +1654,21 @@
 		};
 	};
 
+	/* Front camera AVDD load switch (vendor cam1_vcama) and MIPI switch. */
+	cam1_avdd_pins: cam1-avdd-pins {
+		pins {
+			pinmux = <PINMUX_GPIO175__FUNC_GPIO175>;
+			output-high;
+		};
+	};
+
+	cam1_mipi_sel_pins: cam1-mipi-sel-pins {
+		pins {
+			pinmux = <PINMUX_GPIO6__FUNC_GPIO6>;
+			output-high;
+		};
+	};
+
 	spi4_pins: spi4-pins {
 		pins-bus {
 			pinmux = <PINMUX_GPIO13__FUNC_SPI4_MI>,
@@ -1844,19 +1891,20 @@
 	};
 
 	/*
-	 * Outputs are driven by the MT6357 PMIC codec directly: HPL/HPR to
-	 * the 3.5 mm jack and HSO to the earpiece.  The loudspeaker is not
-	 * on a PMIC pin here; it hangs off the SIA8101/AW87xxx smart PA on
-	 * i2c5@0x58 (OWI/reset GPIO159, I2S3 on GPIO17-20), which has no
-	 * mainline driver yet.
+	 * Headphone/earpiece are driven by the MT6357 PMIC codec directly
+	 * (HPL/HPR, HSO).  The loudspeaker hangs off the SIA8101 smart PA
+	 * on i2c5@0x58, fed from the MT6765 2ND I2S (I2S3) DAI.
 	 */
 	sound: sound {
 		compatible = "mediatek,mt6765-mt6357";
 		model = "Realme C15 (RMX2180)";
 		mediatek,platform = <&afe>;
 		mediatek,audio-codec = <&mt6357_snd>;
+		aux-devs = <&sia8101>;
 		audio-routing = "Headphone", "Headphones",
-				"Earpiece", "Hansdet";
+				"Earpiece", "Hansdet",
+				"Speaker", "Speaker Amp SPKR",
+				"Speaker Amp IN", "2ND I2S Playback";
 		pinctrl-names = "default", "miso_off", "miso_on",
 				"mosi_off", "mosi_on";
 		pinctrl-0 = <&aud_default_pins>;
@@ -1961,6 +2009,27 @@
 			opp-microvolt = <800000>;
 		};
 	};
+};
+
+/*
+ * Keep the display (larb0) and CAMSV off the shared MT6765 M4U: the
+ * bootloader/simplefb display runs with physical addresses, so enabling
+ * IOMMU translation makes OVL/RDMA fault on the unmapped framebuffer.
+ */
+&ovl0 {
+	/delete-property/ iommus;
+};
+
+&ovl_2l0 {
+	/delete-property/ iommus;
+};
+
+&rdma0 {
+	/delete-property/ iommus;
+};
+
+&wdma0 {
+	/delete-property/ iommus;
 };
 
 /* ---- Camera: MIPI CSI-2 -> SENINF -> CAMSV raw bypass ---- */

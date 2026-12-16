@@ -39,7 +39,7 @@ struct hx_ts {
 	unsigned int dbg_touch;
 	unsigned int zero_frames;
 	unsigned int diag_dumps;
-	bool diag_kicked;
+	unsigned int diag_recoveries;
 	u8 wbuf[16];
 	u8 tx[HX_CHUNK + 6];
 };
@@ -481,23 +481,6 @@ static int hx_sense_on(struct hx_ts *ts)
 	return hx_reload_to_active(ts);
 }
 
-/* Vendor himax_sense_on_by_sys_rst(): overlay-load variant, 0x18=0x55. */
-static int hx_sense_on_by_sys_rst(struct hx_ts *ts)
-{
-	int ret;
-
-	ret = hx_interface_on(ts);
-	if (ret)
-		return ret;
-	ret = hx_reg_write_raw(ts, 0x9000005c, 0);
-	if (ret)
-		return ret;
-	ret = hx_reg_write_raw(ts, 0x90000018, 0x55);
-	if (ret)
-		return ret;
-	return hx_reload_to_active(ts);
-}
-
 /*
  * Vendor hx_dis_rload_0f(): write A9 9A 00 00 to 0x10007f00 and require ALL
  * four bytes to read back, otherwise retry.  The old low-16-bit check hid
@@ -739,7 +722,6 @@ static int hx_boot(struct hx_ts *ts)
 	const struct firmware *fw;
 	u32 v = 0;
 	int ret, i;
-	bool reported = false;
 
 	ret = request_firmware(&fw, ts->fw_name, &ts->spi->dev);
 	if (ret)
@@ -828,24 +810,13 @@ static int hx_boot(struct hx_ts *ts)
 		hx_dbg32(ts, "overlay ack before final boot", 0x10007ffc);
 		ret = hx_sense_on(ts);
 		pr_info("hx83102d: sense on (final) -> %d\n", ret);
-		msleep(100);
+		/* Vendor himax_mcu_0f_operation() ends here (himax_sense_on(0)).
+		 * Do not overwrite it with the 0x18=0x55 overlay/sys_rst variant;
+		 * give the MCU time to finish reloading before polling. */
+		msleep(300);
 		hx_dbg32(ts, "reload disable after final boot", 0x10007f00);
-		reported = hx_probe_report(ts);
-
-		/* Vendor slice: hx83102d_0f_overlay() ends with
-		 * himax_sense_on_by_sys_rst().  If the normal reset boot yields
-		 * no report bytes, try the 0x90000018=0x55 variant too. */
-		if (!reported) {
-			pr_info("hx83102d: no report data, trying sense_on_by_sys_rst\n");
-			ret = hx_sense_on_by_sys_rst(ts);
-			pr_info("hx83102d: sense on (final sys_rst 0x18=0x55) -> %d\n",
-				ret);
-			msleep(100);
-			hx_dbg32(ts, "reload disable after sys_rst boot", 0x10007f00);
-			reported = hx_probe_report(ts);
-		}
 		pr_info("hx83102d: report data present: %s\n",
-			reported ? "YES" : "NO");
+			hx_probe_report(ts) ? "YES" : "NO");
 	}
 
 	msleep(100);
@@ -859,22 +830,7 @@ dump:
 	hx_dbg32(ts, "mode switch", 0x10007294);
 	hx_dbg32(ts, "overlay ack", 0x10007ffc);
 	hx_dbg32(ts, "rawout", 0x800204f4);
-	hx_probe_report(ts);
-	hx_dump_frames(ts, 3);
-
-	/*
-	 * Probe 3: the vendor also boots with a hard system reset
-	 * (0x90000018=0x55) instead of the 0x31/0x32 sequence.  Try that once
-	 * and read the report stack again; the two dumps show which boot works.
-	 */
-	pr_info("hx83102d: retry boot via sense_on_by_sys_rst\n");
-	hx_sense_on_by_sys_rst(ts);
-	msleep(100);
-	hx_dbg32(ts, "retry a8", 0x900000a8);
-	hx_dbg32(ts, "retry 5c", 0x9000005c);
-	hx_dbg32(ts, "retry 48", 0x90000048);
-	hx_dbg32(ts, "retry 18", 0x90000018);
-	hx_probe_report(ts);
+	(void)hx_probe_report(ts);
 	hx_dump_frames(ts, 3);
 	ret = 0;
 out:
@@ -937,15 +893,15 @@ static irqreturn_t hx_irq(int irq, void *arg)
 			ts->diag_dumps++;
 			hx_diag_state(ts, "idle-zeros");
 		}
-		if (!ts->diag_kicked && ts->zero_frames >= 250) {
-			ts->diag_kicked = true;
-			pr_info("hx83102d diag: %u zero frames, re-running sense_on\n",
-				ts->zero_frames);
-			hx_diag_state(ts, "before-sense-on");
-			ret = hx_sense_on(ts);
-			pr_info("hx83102d diag: sense_on -> %d\n", ret);
-			msleep(20);
-			hx_diag_state(ts, "after-sense-on");
+		if (ts->diag_recoveries < 2 && ts->zero_frames >= 250) {
+			ts->diag_recoveries++;
+			pr_info("hx83102d diag: %u zero frames, full vendor-style recovery %u (reset + reload FW)\n",
+				ts->zero_frames, ts->diag_recoveries);
+			hx_diag_state(ts, "before-recover");
+			ret = hx_boot(ts);
+			pr_info("hx83102d diag: recovery hx_boot -> %d\n", ret);
+			ts->dbg_read = 0;
+			hx_diag_state(ts, "after-recover");
 			ts->zero_frames = 0;
 		}
 	} else {

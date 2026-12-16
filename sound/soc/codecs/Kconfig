@@ -2879,6 +2879,15 @@ config SND_SOC_MT6357
 	  Enable support for the platform which uses MT6357 as
 	  external codec device.
 
+config SND_SOC_SIA8101
+	tristate "SI-IN SIA8101 smart speaker amplifier"
+	depends on I2C
+	depends on GPIOLIB
+	help
+	  Enable support for the SI-IN SIA8101 smart speaker amplifier,
+	  which is controlled through a single-wire OWI/reset GPIO and
+	  configured over I2C.
+
 config SND_SOC_MT6358
 	tristate "MediaTek MT6358 Codec"
 	help

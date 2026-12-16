@@ -124,6 +124,8 @@
 
 #define TX_RING_SZ		256
 #define TX_DATA_SZ		64
+/* Max data descriptors handed to firmware before DMA has reclaimed them. */
+#define TX_DATA_INFLIGHT_MAX	16
 #define RX_EVT_SZ		16
 #define RX_DATA_SZ		256
 #define TX_PKT_BUF_SZ		(64 + 2048)
@@ -761,6 +763,10 @@ struct wfwdl {
 	spinlock_t cmd_ring_lock;
 	/* Serializes TX DATA ring 0 slot allocation and CIDX updates. */
 	spinlock_t tx_data_lock;
+	/* Submitted data descriptors not yet reclaimed by TX_DATA_DIDX. */
+	u32 data_tx_inflight;
+	u32 data_tx_didx;
+	unsigned long data_tx_progress;
 	struct fwdl_rxd *rx_desc;
 	dma_addr_t rx_desc_dma;
 	u8 *rx_buf[RX_EVT_SZ];
@@ -1381,83 +1387,98 @@ static int wfwdl_pdma_setup(struct wfwdl *w)
 	return 0;
 }
 
-static void wfwdl_resync_tx_rings(struct wfwdl *w)
+/* Full WPDMA re-initialization after a real TX DMA stall.  Zeroing host
+ * CIDX alone without resetting the device pointers (especially the CMD
+ * ring 15, which WPDMA_RST_PTR cannot address individually) leaves the
+ * rings permanently desynchronized, so re-program every ring and the DMA
+ * scheduler exactly like wfwdl_pdma_setup().
+ */
+static void wfwdl_pdma_reinit(struct wfwdl *w)
 {
 	unsigned long flags;
-	u32 cmd_cidx, cmd_didx, data_cidx, data_didx, glo;
+	u32 glo;
 	int i;
 
 	if (!w->fw_ready || READ_ONCE(w->removing))
 		return;
 
+	pr_crit("WFWD: PDMA reinit cmd=%u/%u data=%u/%u glo=0x%x\n",
+		rd(w, TX_CMD_CIDX) & (TX_RING_SZ - 1),
+		rd(w, TX_CMD_DIDX) & (TX_RING_SZ - 1),
+		rd(w, TX_DATA_CIDX) & (TX_DATA_SZ - 1),
+		rd(w, TX_DATA_DIDX) & (TX_DATA_SZ - 1),
+		rd(w, WPDMA_GLO_CFG));
+
+	mutex_lock(&w->rx_lock);
 	wfwdl_ensure_driver_own(w);
-	wr(w, WPDMA_PAUSE_TX_Q, 0);
-
-	cmd_cidx = rd(w, TX_CMD_CIDX) & (TX_RING_SZ - 1);
-	cmd_didx = rd(w, TX_CMD_DIDX) & (TX_RING_SZ - 1);
-	data_cidx = rd(w, TX_DATA_CIDX) & (TX_DATA_SZ - 1);
-	data_didx = rd(w, TX_DATA_DIDX) & (TX_DATA_SZ - 1);
+	wr(w, WPDMA_INT_MSK, 0);
 	glo = rd(w, WPDMA_GLO_CFG);
-
-	if (cmd_cidx != cmd_didx || data_cidx != data_didx) {
-		pr_crit("WFWD: resync TX rings cmd=%u/%u data=%u/%u glo=0x%x\n",
-			cmd_cidx, cmd_didx, data_cidx, data_didx, glo);
-
-		wr(w, WPDMA_GLO_CFG, glo & ~BIT(0));
-		for (i = 0; i < 50; i++) {
-			if (!(rd(w, WPDMA_GLO_CFG) & BIT(1)))
-				break;
-			usleep_range(500, 1000);
-		}
-
-		/* Reset only TX ring 0 (data) and TX ring 15 (cmd). */
-		wr(w, WPDMA_RST_PTR, BIT(0) | BIT(15));
-
-		spin_lock_bh(&w->cmd_ring_lock);
-		wr(w, TX_CMD_CIDX, 0);
-		for (i = 0; i < TX_RING_SZ; i++)
-			WRITE_ONCE(w->cmd_desc[i].w1, BIT(31));
-		wmb();
-		spin_unlock_bh(&w->cmd_ring_lock);
-
-		spin_lock_irqsave(&w->tx_data_lock, flags);
-		wr(w, TX_DATA_CIDX, 0);
-		for (i = 0; i < TX_DATA_SZ; i++)
-			WRITE_ONCE(w->data_tx_desc[i].w1, BIT(31));
-		wmb();
-		spin_unlock_irqrestore(&w->tx_data_lock, flags);
-	} else {
-		spin_lock_bh(&w->cmd_ring_lock);
-		for (i = 0; i < TX_RING_SZ; i++)
-			if (!(READ_ONCE(w->cmd_desc[i].w1) & BIT(31)))
-				WRITE_ONCE(w->cmd_desc[i].w1, BIT(31));
-		wmb();
-		spin_unlock_bh(&w->cmd_ring_lock);
-
-		spin_lock_irqsave(&w->tx_data_lock, flags);
-		for (i = 0; i < TX_DATA_SZ; i++)
-			if (!(READ_ONCE(w->data_tx_desc[i].w1) & BIT(31)))
-				WRITE_ONCE(w->data_tx_desc[i].w1, BIT(31));
-		wmb();
-		spin_unlock_irqrestore(&w->tx_data_lock, flags);
+	wr(w, WPDMA_GLO_CFG, glo & ~(BIT(0) | BIT(2)));
+	for (i = 0; i < 100; i++) {
+		if (!(rd(w, WPDMA_GLO_CFG) & (BIT(1) | BIT(3))))
+			break;
+		usleep_range(500, 1000);
 	}
-
-	glo = rd(w, WPDMA_GLO_CFG);
-	if ((glo & (BIT(0) | BIT(2))) != (BIT(0) | BIT(2)) ||
-	    (glo & GLO_CFG_FWDL_BYPASS))
-		wr(w, WPDMA_GLO_CFG,
-		   (glo | GLO_CFG_ENABLE_MASK) & ~GLO_CFG_FWDL_BYPASS);
+	wr(w, WPDMA_RST_PTR, 0xffffffff);
+	wr(w, WPDMA_INT_STA, 0xffffffff);
 	wr(w, WPDMA_PAUSE_TX_Q, 0);
+	wfwdl_dmashdl_init(w);
+
+	spin_lock_bh(&w->cmd_ring_lock);
+	wr(w, TX_CMD_BASE, lower_32_bits(w->cmd_desc_dma));
+	wr(w, TX_CMD_CNT, TX_RING_SZ);
+	wr(w, TX_CMD_CIDX, 0);
+	wr(w, TX_CMD_EXT, upper_32_bits(w->cmd_desc_dma) & 0xf);
+	for (i = 0; i < TX_RING_SZ; i++)
+		WRITE_ONCE(w->cmd_desc[i].w1, BIT(31));
+	wmb();
+	spin_unlock_bh(&w->cmd_ring_lock);
+
+	spin_lock_irqsave(&w->tx_data_lock, flags);
+	wr(w, TX_DATA_BASE, lower_32_bits(w->data_tx_desc_dma));
+	wr(w, TX_DATA_CNT, TX_DATA_SZ);
+	wr(w, TX_DATA_CIDX, 0);
+	wr(w, TX_DATA_EXT, upper_32_bits(w->data_tx_desc_dma) & 0xf);
+	for (i = 0; i < TX_DATA_SZ; i++)
+		WRITE_ONCE(w->data_tx_desc[i].w1, BIT(31));
+	w->data_tx_inflight = 0;
+	w->data_tx_didx = 0;
+	w->data_tx_progress = jiffies;
+	wmb();
+	spin_unlock_irqrestore(&w->tx_data_lock, flags);
+
+	wr(w, RX_EVT_BASE, lower_32_bits(w->rx_desc_dma));
+	wr(w, RX_EVT_CNT, RX_EVT_SZ);
+	wr(w, RX_EVT_CIDX, RX_EVT_SZ - 1);
+	wr(w, RX_EVT_EXT, upper_32_bits(w->rx_desc_dma) & 0xf);
+	for (i = 0; i < RX_EVT_SZ; i++)
+		fill_rxd(&w->rx_desc[i], w->rx_buf_dma[i], RX_EVT_BUF_SZ);
+
+	wr(w, RX_DATA_BASE, lower_32_bits(w->data_desc_dma));
+	wr(w, RX_DATA_CNT, RX_DATA_SZ);
+	wr(w, RX_DATA_CIDX, RX_DATA_SZ - 1);
+	wr(w, RX_DATA_EXT, upper_32_bits(w->data_desc_dma) & 0xf);
+	for (i = 0; i < RX_DATA_SZ; i++)
+		fill_rxd(&w->data_desc[i], w->data_buf_dma[i], RX_DATA_BUF_SZ);
+	wmb();
+
+	wr(w, WPDMA_PAUSE_RX_TH10, 0x00020002);
+	wr(w, WPDMA_PAUSE_RX_TH32, 0x00020002);
+	wr(w, WPDMA_GLO_CFG,
+	   (rd(w, WPDMA_GLO_CFG) | GLO_CFG_ENABLE_MASK) & ~GLO_CFG_FWDL_BYPASS);
+	wr(w, WPDMA_PAUSE_TX_Q, 0);
+	wr(w, WPDMA_INT_MSK, INT_MSK_ENABLE);
+	mutex_unlock(&w->rx_lock);
 }
 
-/* Wait for TX CMD and TX DATA rings to drain; resync if stalled. */
-static void wfwdl_wait_tx_drain(struct wfwdl *w, unsigned int timeout_ms)
+/* Wait for TX CMD and TX DATA rings to drain.  Returns true when idle. */
+static bool wfwdl_wait_tx_drain(struct wfwdl *w, unsigned int timeout_ms)
 {
 	unsigned int i;
 	u32 cmd_cidx, cmd_didx, data_cidx, data_didx, glo;
 
 	if (!w->fw_ready)
-		return;
+		return true;
 
 	for (i = 0; i < timeout_ms; i++) {
 		wfwdl_ensure_driver_own(w);
@@ -1469,13 +1490,13 @@ static void wfwdl_wait_tx_drain(struct wfwdl *w, unsigned int timeout_ms)
 
 		if (cmd_cidx == cmd_didx && data_cidx == data_didx &&
 		    !(glo & BIT(1)))
-			return;
+			return true;
 		usleep_range(500, 1000);
 	}
 
 	pr_crit("WFWD: TX drain timeout cmd=%u/%u data=%u/%u glo=0x%x\n",
 		cmd_cidx, cmd_didx, data_cidx, data_didx, glo);
-	wfwdl_resync_tx_rings(w);
+	return false;
 }
 
 static void wfwdl_tx_stall_work(struct work_struct *work)
@@ -1485,8 +1506,8 @@ static void wfwdl_tx_stall_work(struct work_struct *work)
 	if (READ_ONCE(w->removing) || !w->fw_ready)
 		return;
 
-	wfwdl_wait_tx_drain(w, 20);
-	wfwdl_resync_tx_rings(w);
+	if (!wfwdl_wait_tx_drain(w, 100))
+		wfwdl_pdma_reinit(w);
 
 	if (w->ndev && READ_ONCE(w->associated) &&
 	    !READ_ONCE(w->bss_absent) && netif_running(w->ndev))
@@ -1716,8 +1737,6 @@ static int wfwdl_tx_data_frame(struct wfwdl *w, const u8 *frame, u32 len,
 	u32 idx, next, val;
 	dma_addr_t frame_dma;
 	u8 *txd;
-	u16 sn;
-	int i;
 
 	if (mgmt)
 		return wfwdl_tx_mgmt_cmd(w, frame, len, protect, sn_out);
@@ -1729,17 +1748,20 @@ static int wfwdl_tx_data_frame(struct wfwdl *w, const u8 *frame, u32 len,
 		return -EIO;
 
 	/*
-	 * We have to lock here because if 2 CPUs are trying to send a packet at the same time,
-	 * they would mutually erase their DMA descriptors breaking the firmware's submitting line.
+	 * Submit without waiting for DMA completion.  The caller (ndo_start_xmit)
+	 * runs in softirq context: waiting here with interrupts disabled while
+	 * the WPDMA/CMD ring is busy or the firmware is temporarily out of TX
+	 * pages stalled the whole interface.  Slots are reclaimed from
+	 * TX_DATA_DIDX by wfwdl_tx_reclaim() in the IRQ/poll path instead.
 	 */
 	spin_lock_irqsave(&w->tx_data_lock, flags);
 	idx = rd(w, TX_DATA_CIDX) & (TX_DATA_SZ - 1);
 	val = rd(w, TX_DATA_DIDX) & (TX_DATA_SZ - 1);
 	next = (idx + 1) & (TX_DATA_SZ - 1);
-	if (val != idx || !(READ_ONCE(w->data_tx_desc[idx].w1) & BIT(31))) {
+	if (w->data_tx_inflight >= TX_DATA_INFLIGHT_MAX ||
+	    next == val ||
+	    !(READ_ONCE(w->data_tx_desc[idx].w1) & BIT(31))) {
 		spin_unlock_irqrestore(&w->tx_data_lock, flags);
-		if (val != idx && !READ_ONCE(w->removing))
-			schedule_work(&w->tx_stall_work);
 		return -EBUSY;
 	}
 	txd = w->data_tx_buf + idx * TX_DATA_BUF_SZ;
@@ -1764,7 +1786,9 @@ static int wfwdl_tx_data_frame(struct wfwdl *w, const u8 *frame, u32 len,
 		 (protect ? WFWD_TX_PROTECTED_FRAME : 0) |
 		 (WFWD_TX_RETRY_LIMIT << WFWD_TX_REMAINING_COUNT_SHIFT));
 
-	put_le16(txd + TX_MAC_TXD_SZ, WFWD_MSDU_ID | WFWD_MSDU_ID_VLD);
+	/* Unique MSDU id per in-flight ring slot (vendor uses a token per MSDU). */
+	put_le16(txd + TX_MAC_TXD_SZ,
+		 ((idx + 1) & 0x0fff) | WFWD_MSDU_ID_VLD);
 	put_le32(txd + TX_MAC_TXD_SZ + 8, lower_32_bits(frame_dma));
 	/* Vendor fillTxDescAppendByHostV2() keeps the full 64-bit address:
 	 * addr2 carries DMA bits 32..34.  Using lower_32_bits() here makes
@@ -1774,35 +1798,23 @@ static int wfwdl_tx_data_frame(struct wfwdl *w, const u8 *frame, u32 len,
 		 (len & WFWD_TXD_LEN_MASK_V2) |
 		 ((frame_dma >> WFWD_TXD_ADDR2_SHIFT) & WFWD_TXD_ADDR2_MASK) |
 		 WFWD_TXD_LEN_ML_V2);
-	/* mac80211 TX status completion matches this sequence in TX_DONE. */
-	sn = atomic_inc_return(&w->mgmt_sn) & WFWD_TX_SN_MASK;
-	put_le16(txd + 14, WFWD_TX_SN_VALID | sn);
+	/* Data frames must let firmware assign 802.11 sequence numbers so
+	 * hardware retry/BlockAck stays consistent; only MMPDUs set SN_VALID. */
 	if (sn_out)
-		*sn_out = sn;
+		*sn_out = 0;
 	memcpy(txd + TX_HDR_SZ, frame, len);
 
 	fill_txd(&w->data_tx_desc[idx],
 		 w->data_tx_buf_dma + idx * TX_DATA_BUF_SZ, TX_HDR_SZ);
 	wmb();
 	wr(w, TX_DATA_CIDX, next);
-
-	for (i = 0; i < 2000; i++) {
-		val = rd(w, TX_DATA_DIDX) & (TX_DATA_SZ - 1);
-		if (val == next && (READ_ONCE(w->data_tx_desc[idx].w1) & BIT(31))) {
-			dma_rmb();
-			spin_unlock_irqrestore(&w->tx_data_lock, flags);
-			return 0;
-		}
-		udelay(10);
+	if (!w->data_tx_inflight) {
+		w->data_tx_didx = val;
+		w->data_tx_progress = jiffies;
 	}
-	val = READ_ONCE(w->data_tx_desc[idx].w1);
+	w->data_tx_inflight++;
 	spin_unlock_irqrestore(&w->tx_data_lock, flags);
-
-	pr_crit("WFWD: data TX timeout len=%u cidx=0x%x didx=0x%x w1=0x%x\n",
-		len, next, rd(w, TX_DATA_DIDX) & (TX_DATA_SZ - 1), val);
-	if (!READ_ONCE(w->removing))
-		schedule_work(&w->tx_stall_work);
-	return -ETIMEDOUT;
+	return 0;
 }
 
 static int wfwdl_send_basic_config(struct wfwdl *w)
@@ -4469,7 +4481,9 @@ static void wfwdl_process_data_ring(struct wfwdl *w)
 		dma_rmb();
 		len = w->data_buf[next][0] |
 		      (w->data_buf[next][1] << 8);
-		if (READ_ONCE(w->conn.state) || wfwdl_dbg_tick(&dbg_cnt))
+		/* Only dump during association/connect; bulk transfers must not
+		 * stall the RX drain thread on serial-console output. */
+		if (READ_ONCE(w->conn.state) && wfwdl_dbg_tick(&dbg_cnt))
 			wfwdl_dump_rx("data", w->data_buf[next], len, &dbg_cnt);
 		wfwdl_handle_rx_frame(w, w->data_buf[next], len);
 
@@ -4478,6 +4492,46 @@ static void wfwdl_process_data_ring(struct wfwdl *w)
 		wmb();
 		wr(w, RX_DATA_CIDX, next);
 	}
+}
+
+/* Reclaim data TX ring slots consumed by WPDMA (DIDX) and wake the netdev
+ * queue when below the in-flight window.  Runs from IRQ and poll context. */
+static void wfwdl_tx_reclaim(struct wfwdl *w)
+{
+	unsigned long flags;
+	u32 didx, advance;
+
+	if (!w->fw_ready || READ_ONCE(w->removing))
+		return;
+
+	spin_lock_irqsave(&w->tx_data_lock, flags);
+	didx = rd(w, TX_DATA_DIDX) & (TX_DATA_SZ - 1);
+	advance = (didx - w->data_tx_didx) & (TX_DATA_SZ - 1);
+	if (advance) {
+		if (advance >= w->data_tx_inflight)
+			w->data_tx_inflight = 0;
+		else
+			w->data_tx_inflight -= advance;
+		w->data_tx_didx = didx;
+		w->data_tx_progress = jiffies;
+	}
+	if (w->data_tx_inflight < TX_DATA_INFLIGHT_MAX && w->ndev &&
+	    netif_running(w->ndev) && READ_ONCE(w->associated) &&
+	    !READ_ONCE(w->bss_absent) && netif_queue_stopped(w->ndev))
+		netif_wake_queue(w->ndev);
+	spin_unlock_irqrestore(&w->tx_data_lock, flags);
+}
+
+static bool wfwdl_tx_has_stalled(struct wfwdl *w)
+{
+	unsigned long flags;
+	bool stalled;
+
+	spin_lock_irqsave(&w->tx_data_lock, flags);
+	stalled = w->data_tx_inflight &&
+		  time_after(jiffies, w->data_tx_progress + 2 * HZ);
+	spin_unlock_irqrestore(&w->tx_data_lock, flags);
+	return stalled;
 }
 
 /* Drain both RX rings (and the softmac TX overflow FIFO).  Called from the
@@ -4494,6 +4548,7 @@ static void wfwdl_drain_rx(struct wfwdl *w)
 	wfwdl_softmac_flush_overflow(w);
 #endif
 	mutex_unlock(&w->rx_lock);
+	wfwdl_tx_reclaim(w);
 }
 
 /* WPDMA interrupt now drives RX directly: the threaded handler ACKs the
@@ -4543,6 +4598,17 @@ static void wfwdl_poll_work(struct work_struct *work)
 		wfwdl_ensure_driver_own(w);
 
 	wfwdl_drain_rx(w);
+	if (w->fw_ready && wfwdl_tx_has_stalled(w)) {
+		pr_crit("WFWD: TX stalled cidx=%u didx=%u inflight=%u glo=0x%x\n",
+			rd(w, TX_DATA_CIDX) & (TX_DATA_SZ - 1),
+			rd(w, TX_DATA_DIDX) & (TX_DATA_SZ - 1),
+			READ_ONCE(w->data_tx_inflight),
+			rd(w, WPDMA_GLO_CFG));
+		wfwdl_pdma_reinit(w);
+		if (w->ndev && READ_ONCE(w->associated) &&
+		    !READ_ONCE(w->bss_absent) && netif_running(w->ndev))
+			netif_wake_queue(w->ndev);
+	}
 	schedule_delayed_work(&w->poll_work, msecs_to_jiffies(10));
 }
 
@@ -5555,8 +5621,8 @@ static int wfwdl_net_open(struct net_device *ndev)
 	struct wfwdl *w = priv->w;
 
 	wfwdl_ensure_driver_own(w);
-	wfwdl_wait_tx_drain(w, 50);
-	wfwdl_resync_tx_rings(w);
+	if (!wfwdl_wait_tx_drain(w, 50))
+		wfwdl_pdma_reinit(w);
 	wfwdl_drain_rx(w);
 
 	WRITE_ONCE(w->bss_absent, false);
@@ -5611,7 +5677,8 @@ static int wfwdl_net_stop(struct net_device *ndev)
 	flush_work(&w->disconn_work);
 	cancel_work_sync(&w->tx_stall_work);
 
-	wfwdl_wait_tx_drain(w, 100);
+	if (!wfwdl_wait_tx_drain(w, 100))
+		wfwdl_pdma_reinit(w);
 	wfwdl_drain_rx(w);
 
 	pr_crit("WFWD: netdev %s stopped\n", ndev->name);
@@ -5646,6 +5713,12 @@ static netdev_tx_t wfwdl_net_xmit(struct sk_buff *skb,
 	protect = READ_ONCE(w->key_pairwise) && !eapol;
 
 	ret = wfwdl_tx_data_frame(w, skb->data, skb->len, false, protect, NULL);
+	if (ret == -EBUSY) {
+		/* Ring window full or a descriptor is still pending: keep the
+		 * skb queued and let wfwdl_tx_reclaim() wake us. */
+		netif_stop_queue(ndev);
+		return NETDEV_TX_BUSY;
+	}
 	if (ret) {
 		ndev->stats.tx_dropped++;
 		dev_kfree_skb(skb);
