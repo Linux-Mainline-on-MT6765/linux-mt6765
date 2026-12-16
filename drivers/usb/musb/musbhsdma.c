@@ -5,6 +5,8 @@
  * Copyright 2005 Mentor Graphics Corporation
  * Copyright (C) 2005-2007 by Texas Instruments
  */
+#include <linux/bits.h>
+#include <linux/dma-mapping.h>
 #include <linux/device.h>
 #include <linux/interrupt.h>
 #include <linux/platform_device.h>
@@ -46,6 +48,11 @@
 #define MUSB_HSDMA_BURSTMODE_INCR8	2
 #define MUSB_HSDMA_BURSTMODE_INCR16	3
 
+#define MUSB_HSDMA_ADDR36_SHIFT		14
+#define MUSB_HSDMA_COUNT_MASK		GENMASK(23, 0)
+#define MUSB_HSDMA_HIGH_ADDR_SHIFT	24
+#define MUSB_HSDMA_HIGH_ADDR_MASK	GENMASK(27, 24)
+
 #define MUSB_HSDMA_CHANNELS		8
 
 struct musb_dma_controller;
@@ -53,7 +60,7 @@ struct musb_dma_controller;
 struct musb_dma_channel {
 	struct dma_channel		channel;
 	struct musb_dma_controller	*controller;
-	u32				start_addr;
+	dma_addr_t			start_addr;
 	u32				len;
 	u16				max_packet_sz;
 	u8				idx;
@@ -68,8 +75,24 @@ struct musb_dma_controller {
 	void __iomem			*base;
 	u8				channel_count;
 	u8				used_channels;
+	bool				addr36;
 	int				irq;
 };
+
+static dma_addr_t musb_hsdma_addr36(struct musb_dma_controller *controller,
+				    u8 bchannel, u32 addr)
+{
+	u32 count;
+
+	if (!controller->addr36)
+		return addr;
+
+	count = musb_read_hsdma_count(controller->base, bchannel);
+
+	return (dma_addr_t)((u64)addr |
+			    ((u64)((count & MUSB_HSDMA_HIGH_ADDR_MASK) >>
+				   MUSB_HSDMA_HIGH_ADDR_SHIFT) << 32));
+}
 
 static void dma_channel_release(struct dma_channel *channel);
 
@@ -168,9 +191,20 @@ static void configure_channel(struct dma_channel *channel,
 				? (1 << MUSB_HSDMA_TRANSMIT_SHIFT)
 				: 0);
 
-	/* address/count */
-	musb_write_hsdma_addr(mbase, bchannel, dma_addr);
-	musb_write_hsdma_count(mbase, bchannel, len);
+	if (controller->addr36) {
+		u32 count = len & MUSB_HSDMA_COUNT_MASK;
+
+		csr |= 1 << MUSB_HSDMA_ADDR36_SHIFT;
+		musb_write_hsdma_addr(mbase, bchannel,
+				      lower_32_bits(dma_addr));
+		count |= (upper_32_bits(dma_addr) & 0xf) <<
+			 MUSB_HSDMA_HIGH_ADDR_SHIFT;
+		musb_write_hsdma_count(mbase, bchannel, count);
+	} else {
+		/* address/count */
+		musb_write_hsdma_addr(mbase, bchannel, dma_addr);
+		musb_write_hsdma_count(mbase, bchannel, len);
+	}
 
 	/* control (this should start things) */
 	musb_writew(mbase,
@@ -205,6 +239,21 @@ static int dma_channel_program(struct dma_channel *channel,
 	 */
 	if ((musb->hwvers >= MUSB_HWVERS_1800) && (dma_addr % 4))
 		return false;
+
+	if (controller->addr36) {
+		u64 end = (u64)dma_addr + len;
+
+		/*
+		 * The 24-bit count field limits each request, and the high
+		 * address nibble cannot represent addresses beyond 36 bits.
+		 * Also avoid wrapping the low 32-bit address counter within
+		 * one request; PIO can handle the rejected transfer.
+		 */
+		if (len > MUSB_HSDMA_COUNT_MASK ||
+		    end > (1ULL << 36) ||
+		    (u64)lower_32_bits(dma_addr) + len >= (1ULL << 32))
+			return false;
+	}
 
 	channel->actual_len = 0;
 	musb_channel->start_addr = dma_addr;
@@ -279,7 +328,9 @@ irqreturn_t dma_controller_irq(int irq, void *private_data)
 	u8 bchannel;
 	u8 int_hsdma;
 
-	u32 addr, count;
+	dma_addr_t addr;
+	u64 transferred;
+	u32 count;
 	u16 csr;
 
 	spin_lock_irqsave(&musb->lock, flags);
@@ -295,6 +346,8 @@ irqreturn_t dma_controller_irq(int irq, void *private_data)
 			channel = &musb_channel->channel;
 			if (channel->status == MUSB_DMA_STATUS_BUSY) {
 				count = musb_read_hsdma_count(mbase, bchannel);
+				if (controller->addr36)
+					count &= MUSB_HSDMA_COUNT_MASK;
 
 				if (count == 0)
 					int_hsdma |= (1 << bchannel);
@@ -321,18 +374,27 @@ irqreturn_t dma_controller_irq(int irq, void *private_data)
 				musb_channel->channel.status =
 					MUSB_DMA_STATUS_BUS_ABORT;
 			} else {
-				addr = musb_read_hsdma_addr(mbase,
-						bchannel);
-				channel->actual_len = addr
-					- musb_channel->start_addr;
+				addr = musb_hsdma_addr36(controller, bchannel,
+							 musb_read_hsdma_addr(mbase,
+									      bchannel));
+				transferred = addr - musb_channel->start_addr;
+				if (controller->addr36) {
+					if (addr < musb_channel->start_addr)
+						channel->actual_len = 0;
+					else
+						channel->actual_len =
+							min_t(u64, transferred, musb_channel->len);
+				} else {
+					channel->actual_len =
+						min_t(u32, transferred, musb_channel->len);
+				}
 
-				musb_dbg(musb, "ch %p, 0x%x -> 0x%x (%zu / %d) %s",
-					channel, musb_channel->start_addr,
-					addr, channel->actual_len,
-					musb_channel->len,
-					(channel->actual_len
-						< musb_channel->len) ?
-					"=> reconfig 0" : "=> complete");
+				musb_dbg(musb, "ch %p, %pad -> %pad (%zu / %d) %s",
+					 channel, &musb_channel->start_addr,
+					 &addr, channel->actual_len,
+					 musb_channel->len,
+					 (channel->actual_len < musb_channel->len) ?
+					 "=> reconfig 0" : "=> complete");
 
 				channel->status = MUSB_DMA_STATUS_FREE;
 
@@ -402,6 +464,7 @@ dma_controller_alloc(struct musb *musb, void __iomem *base)
 	controller->channel_count = MUSB_HSDMA_CHANNELS;
 	controller->private_data = musb;
 	controller->base = base;
+	controller->addr36 = musb->ops->quirks & MUSB_DMA_36BIT;
 
 	controller->controller.channel_alloc = dma_channel_allocate;
 	controller->controller.channel_release = dma_channel_release;
