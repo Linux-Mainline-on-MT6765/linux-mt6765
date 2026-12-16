@@ -40,8 +40,8 @@ static const struct mtk_mmsys_driver_data mt2712_mmsys_driver_data = {
 
 static const struct mtk_mmsys_driver_data mt6765_mmsys_driver_data = {
 	.clk_driver = "clk-mt6765-mm",
-	.routes = mmsys_mt6765_routing_table,
-	.num_routes = ARRAY_SIZE(mmsys_mt6765_routing_table),
+	.routes = mt6765_mmsys_routing_table,
+	.num_routes = ARRAY_SIZE(mt6765_mmsys_routing_table),
 	.sw0_rst_offset = MT8183_MMSYS_SW0_RST_B,
 	.num_resets = 32,
 };
