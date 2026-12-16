@@ -37,6 +37,9 @@ struct hx_ts {
 	unsigned int dbg_frames;
 	unsigned int dbg_read;
 	unsigned int dbg_touch;
+	unsigned int zero_frames;
+	unsigned int diag_dumps;
+	bool diag_kicked;
 	u8 wbuf[16];
 	u8 tx[HX_CHUNK + 6];
 };
@@ -126,6 +129,31 @@ static void hx_dbg32(struct hx_ts *ts, const char *what, u32 addr)
 		pr_info("hx83102d: %s [%08x] read error %d\n", what, addr, ret);
 	else
 		pr_info("hx83102d: %s [%08x] = %08x\n", what, addr, v);
+}
+
+/* Runtime MCU state snapshot (read-only; invoked from the poll workqueue). */
+static void hx_diag_state(struct hx_ts *ts, const char *tag)
+{
+	u32 a8 = 0, lock = 0, r48 = 0, r18 = 0, e4 = 0;
+	u32 r7f00 = 0, r7ffc = 0, r72c0 = 0;
+	u8 b13 = 0, b0d = 0, b11 = 0, on = 1;
+
+	hx_bus_read(ts, 0x13, &b13, 1);
+	hx_bus_read(ts, 0x0d, &b0d, 1);
+	hx_bus_read(ts, 0x11, &b11, 1);
+	hx_reg_read(ts, 0x900000a8, &a8, sizeof(a8));
+	hx_reg_read(ts, 0x9000005c, &lock, sizeof(lock));
+	hx_reg_read(ts, 0x90000048, &r48, sizeof(r48));
+	hx_reg_read(ts, 0x90000018, &r18, sizeof(r18));
+	hx_reg_read(ts, 0x900000e4, &e4, sizeof(e4));
+	hx_reg_read(ts, 0x10007f00, &r7f00, sizeof(r7f00));
+	hx_reg_read(ts, 0x10007ffc, &r7ffc, sizeof(r7ffc));
+	hx_reg_read(ts, 0x100072c0, &r72c0, sizeof(r72c0));
+	pr_info("hx83102d diag[%s] zf=%u: 13=%02x 0d=%02x 11=%02x a8=%02x 5c=%02x 48=%08x 18=%08x e4=%08x 7f00=%08x 7ffc=%08x 72c0=%08x\n",
+		tag, ts->zero_frames, b13, b0d, b11, a8 & 0xff, lock & 0xff,
+		r48, r18, e4, r7f00, r7ffc, r72c0);
+	hx_burst(ts, false);
+	hx_bus_write(ts, 0x11, &on, 1);
 }
 
 /* Write and read back, so a dead write path can never go unnoticed again. */
@@ -900,6 +928,32 @@ static irqreturn_t hx_irq(int irq, void *arg)
 		ts->dbg_touch++;
 		pr_info("hx83102d frame (data): sum %04x %*ph\n", sum,
 			(int)sizeof(frame), frame);
+	}
+	if (!sum) {
+		ts->zero_frames++;
+		if (ts->diag_dumps < 12 &&
+		    (ts->zero_frames == 100 ||
+		     (ts->zero_frames > 100 && !(ts->zero_frames % 500)))) {
+			ts->diag_dumps++;
+			hx_diag_state(ts, "idle-zeros");
+		}
+		if (!ts->diag_kicked && ts->zero_frames >= 250) {
+			ts->diag_kicked = true;
+			pr_info("hx83102d diag: %u zero frames, re-running sense_on\n",
+				ts->zero_frames);
+			hx_diag_state(ts, "before-sense-on");
+			ret = hx_sense_on(ts);
+			pr_info("hx83102d diag: sense_on -> %d\n", ret);
+			msleep(20);
+			hx_diag_state(ts, "after-sense-on");
+			ts->zero_frames = 0;
+		}
+	} else {
+		if (ts->zero_frames >= 50)
+			pr_info("hx83102d diag: nonzero frame after %u zero frames (sum %04x count %u)\n",
+				ts->zero_frames, sum,
+				frame[52] == 0xff ? 0 : frame[52] & 0x0f);
+		ts->zero_frames = 0;
 	}
 	/* Vendor checksum: the 56 report bytes must sum to a multiple of 256. */
 	if (!sum || (sum & 0xff))
