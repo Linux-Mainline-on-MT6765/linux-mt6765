@@ -23,6 +23,8 @@
 	model = "Realme C15 (RMX2180)";
 	aliases {
 		serial0 = &uart0;
+		serial1 = &btif;
+		btif = &btif;
 		mmc0 = &mmc0;
 		mmc1 = &mmc1;
 
@@ -105,19 +107,26 @@
 		mediatek,adie-drv-base = /bits/ 64 <0x10002c00>;
 	};
 
-	/* [CODE] Same reg/IRQ layout as the stock vendor DTB (repack/dts).
-	 * Clock IDs below are mainline infracfg indices, not vendor indices.
+	/* BTIF as 8250 UART + serdev STP bridge (same layout as dandelion).
+	 * The 8250 node provides MMIO UART access; the child binds
+	 * stp_btif_serdev and registers an stp_host for the stp_bt HCI client
+	 * and raw_wmt.  WiFi is unaffected: it stays on the legacy
+	 * consys/wifi nodes + wifi-fwdl and never uses this transport.
 	 */
-	btif: btif@1100c000 {
-		compatible = "mediatek,btif";
-		reg = <0 0x1100c000 0 0x1000>,
-		      <0 0x11000880 0 0x80>,
-		      <0 0x11000900 0 0x80>;
-		interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>,
-			     <GIC_SPI 132 IRQ_TYPE_LEVEL_LOW>,
-			     <GIC_SPI 133 IRQ_TYPE_LEVEL_LOW>;
-		clocks = <&infracfg CLK_IFR_BTIF>, <&infracfg CLK_IFR_AP_DMA>;
-		clock-names = "btifc", "apdmac";
+	btif: serial@1100c000 {
+		compatible = "mediatek,mtk-btif";
+		reg = <0 0x1100c000 0 0x1000>;
+		interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&infracfg CLK_IFR_BTIF>;
+		clock-names = "baud";
+		reg-shift = <2>;
+		reg-io-width = <4>;
+		status = "okay";
+
+		btif_stp: bluetooth {
+			compatible = "mediatek,mt6765-stp-btif";
+			current-speed = <115200>;
+		};
 	};
 
 	/* Test topology: loopback host + hub with a Wi-Fi WMT client. */
@@ -275,14 +284,13 @@
 		};
 	};
 
-	/* [UNVERIFIED] Real BTIF host drives BT on STP channel 0.  Wi-Fi WMT
-	 * control deliberately stays on the loopback hub until the real host
-	 * has been validated on hardware; moving wifi_wmt@4 here is a
-	 * one-line change once WMT events come back over BTIF.
+	/* Real BTIF serdev host drives BT on STP channel 0.  Wi-Fi WMT
+	 * control deliberately stays on the loopback hub; wifi-fwdl-fullmac
+	 * owns the active Wi-Fi path independently.
 	 */
 	stp_hub_bt {
 		compatible = "stp-hub";
-		stp-host = <&btif>;
+		stp-host = <&btif_stp>;
 		#address-cells = <1>;
 		#size-cells = <0>;
 
