@@ -73,6 +73,14 @@ properties:
       between the resistor setting and the IINLIM register setting
     type: boolean
 
+  input-current-limit-microamp:
+    description: |
+      Input current limit (in uA) programmed into the IINLIM register at
+      init and after cable plug-in. When present, BC1.2 auto-detection is
+      disabled so the configured limit is not overwritten. When omitted,
+      the chip default / auto-detection result is used.
+    $ref: /schemas/types.yaml#/definitions/uint32
+
   ti,thermal-regulation-threshold:
     $ref: /schemas/types.yaml#/definitions/uint32
     description: |

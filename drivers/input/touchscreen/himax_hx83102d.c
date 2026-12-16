@@ -96,18 +96,25 @@ static int hx_reg_read(struct hx_ts *ts, u32 addr, void *data, size_t len)
 	return ret;
 }
 
-/* Vendor himax_register_write() for up to four bytes. */
-static int hx_reg_write(struct hx_ts *ts, u32 addr, u32 val)
+/* Vendor himax_flash_write_burst(): 4-byte addr + 4-byte data, no burst
+ * register access.  Vendor uses this where touching 0x13/0x0d is unwanted. */
+static int hx_reg_write_raw(struct hx_ts *ts, u32 addr, u32 val)
 {
 	u8 buf[8];
-	int ret;
 
-	ret = hx_burst(ts, false);
-	if (ret)
-		return ret;
 	put_unaligned_le32(addr, buf);
 	put_unaligned_le32(val, buf + 4);
 	return hx_bus_write(ts, 0x00, buf, sizeof(buf));
+}
+
+/* Vendor himax_register_write() for up to four bytes. */
+static int hx_reg_write(struct hx_ts *ts, u32 addr, u32 val)
+{
+	int ret = hx_burst(ts, false);
+
+	if (ret)
+		return ret;
+	return hx_reg_write_raw(ts, addr, val);
 }
 
 static void hx_dbg32(struct hx_ts *ts, const char *what, u32 addr)
@@ -246,6 +253,38 @@ static void hx_crc_check(struct hx_ts *ts, const char *tag, u32 addr,
 		hw == ap ? "OK" : "MISMATCH (SRAM differs from file)");
 }
 
+/*
+ * Vendor himax_sram_write_crc_check() (code/overlay want HW CRC 0) and the
+ * cfg retry loop in hx83102d_nf_zf_part_info() (HW CRC must equal AP CRC).
+ * Retry the whole rewrite up to 10 times instead of trusting two words.
+ */
+static int hx_sram_write_checked(struct hx_ts *ts, const char *tag, u32 addr,
+				 const u8 *src, size_t len, bool zero_crc)
+{
+	u32 ap = (len >= 4 && !(len & 3)) ? hx_ap_crc(src, len) : 0;
+	u32 expect = zero_crc ? 0 : ap;
+	u32 hw = 0xffffffff;
+	int i, ret = 0;
+
+	for (i = 0; i < 10; i++) {
+		ret = hx_sram_write(ts, addr, src, len);
+		if (ret)
+			break;
+		hw = hx_hw_crc(ts, addr, len);
+		pr_info("hx83102d: crc %s try %d @%08x len %zu: hw %08x ap %08x expect %08x %s\n",
+			tag, i + 1, addr, len, hw, ap, expect,
+			hw == expect ? "OK" : "RETRY");
+		if (hw == expect)
+			return 0;
+		usleep_range(2000, 2100);
+	}
+	if (!ret)
+		ret = -EIO;
+	pr_info("hx83102d: crc %s FAILED after %d tries (hw %08x expect %08x)\n",
+		tag, i + 1, hw, expect);
+	return ret;
+}
+
 /* Vendor himax_mcu_sys_reset(). */
 static int hx_sys_reset(struct hx_ts *ts)
 {
@@ -294,10 +333,13 @@ static int hx_sense_off(struct hx_ts *ts)
 		if (cnt == 0 || ((lock & 0xff) != 0xa5 &&
 				 (lock & 0xff) != 0x00 &&
 				 (lock & 0xff) != 0x87)) {
-			hx_reg_write(ts, 0x9000005c, 0xa5);
-			if (cnt < 3 || !(cnt % 10))
-			(void)hx_write_check(ts, "sense-off lock",
-					     0x9000005c, 0xa5, 0xff);
+			hx_reg_write_raw(ts, 0x9000005c, 0xa5);
+			if (cnt == 0) {
+				u32 rb = 0;
+
+				if (!hx_reg_read(ts, 0x9000005c, &rb, sizeof(rb)))
+					pr_info("hx83102d: sense-off lock <= a5 readback %08x\n", rb);
+			}
 		}
 		usleep_range(1000, 1100);
 		if (hx_reg_read(ts, 0x900000a8, &a8, sizeof(a8)))
@@ -325,12 +367,12 @@ static int hx_sense_off(struct hx_ts *ts)
 			return -EIO;
 		pr_info("hx83102d: sense-off safe[%d] a8=%02x\n", i, a8 & 0xff);
 		if ((a8 & 0xff) == 0x0c) {
-			hx_reg_write(ts, 0x80020020, 0);
+			hx_reg_write_raw(ts, 0x80020020, 0);
 			usleep_range(1000, 1100);
-			hx_reg_write(ts, 0x80020020, 1);
-			hx_reg_write(ts, 0x80020094, 0);
+			hx_reg_write_raw(ts, 0x80020020, 1);
+			hx_reg_write_raw(ts, 0x80020094, 0);
 			usleep_range(1000, 1100);
-			hx_reg_write(ts, 0x80020094, 1);
+			hx_reg_write_raw(ts, 0x80020094, 1);
 			pr_info("hx83102d: sense-off complete (tcon/adc reset)\n");
 			return 0;
 		}
@@ -394,7 +436,7 @@ static int hx_reload_to_active(struct hx_ts *ts)
 	return -ETIMEDOUT;
 }
 
-/* Vendor himax_sense_on(0). */
+/* Vendor himax_sense_on(0): interface on, 5c=0, sys reset, reload to active. */
 static int hx_sense_on(struct hx_ts *ts)
 {
 	int ret;
@@ -402,20 +444,57 @@ static int hx_sense_on(struct hx_ts *ts)
 	ret = hx_interface_on(ts);
 	if (ret)
 		return ret;
-	ret = hx_write_check(ts, "sense-on 5c", 0x9000005c, 0, 0xff);
+	ret = hx_reg_write_raw(ts, 0x9000005c, 0);
 	if (ret)
 		return ret;
 	ret = hx_sys_reset(ts);
 	if (ret)
 		return ret;
-	ret = hx_reload_to_active(ts);
-	if (ret) {
-		/* Alternate vendor reset used by the runtime overlay path. */
-		pr_info("hx83102d: retrying reload via 0x90000018=0x55\n");
-		hx_reg_write(ts, 0x90000018, 0x55);
-		ret = hx_reload_to_active(ts);
+	return hx_reload_to_active(ts);
+}
+
+/* Vendor himax_sense_on_by_sys_rst(): overlay-load variant, 0x18=0x55. */
+static int hx_sense_on_by_sys_rst(struct hx_ts *ts)
+{
+	int ret;
+
+	ret = hx_interface_on(ts);
+	if (ret)
+		return ret;
+	ret = hx_reg_write_raw(ts, 0x9000005c, 0);
+	if (ret)
+		return ret;
+	ret = hx_reg_write_raw(ts, 0x90000018, 0x55);
+	if (ret)
+		return ret;
+	return hx_reload_to_active(ts);
+}
+
+/*
+ * Vendor hx_dis_rload_0f(): write A9 9A 00 00 to 0x10007f00 and require ALL
+ * four bytes to read back, otherwise retry.  The old low-16-bit check hid
+ * the upper half coming back as 9A A9.
+ */
+static int hx_reload_disabled(struct hx_ts *ts)
+{
+	u32 v = 0;
+	int i;
+
+	for (i = 0; i < 10; i++) {
+		int ret = hx_reg_write_raw(ts, 0x10007f00, 0x00009aa9);
+
+		if (ret)
+			break;
+		if (hx_reg_read(ts, 0x10007f00, &v, sizeof(v)))
+			break;
+		pr_info("hx83102d: reload disable try %d [10007f00]=%08x want 00009aa9 %s\n",
+			i + 1, v, v == 0x00009aa9 ? "OK" : "RETRY");
+		if (v == 0x00009aa9)
+			return 0;
+		usleep_range(5000, 5100);
 	}
-	return ret;
+	pr_info("hx83102d: reload disable FAILED [10007f00]=%08x\n", v);
+	return -EIO;
 }
 
 /* Vendor himax_read_FW_ver(): the MCU posts 0x3aa3/0x72c0 once it is up. */
@@ -518,33 +597,30 @@ static int hx_load_image(struct hx_ts *ts, const struct firmware *fw)
 		goto out;
 	pr_info("hx83102d: cfg range %05x..%05x, overlay @%08x len %u id %d off %06x\n",
 		low, high, overlay_addr, overlay_len, overlay_id, overlay_off);
-	ret = hx_sram_write(ts, HX_CODE, fw->data + hdr, code_len);
-	pr_info("hx83102d: code write (%u bytes) -> %d\n", code_len, ret);
+	/* Vendor hx83102d_nf_zf_part_info(): code is CRC-checked (HW CRC
+	 * must be 0) BEFORE cfg and before the overlay replaces 0x7800.. */
+	ret = hx_sram_write_checked(ts, "code-early", HX_CODE, fw->data + hdr,
+				    code_len, true);
+	pr_info("hx83102d: code-early write+crc (%u bytes) -> %d\n",
+		code_len, ret);
 	if (!ret)
 		hx_verify(ts, "code", HX_CODE, fw->data + hdr, code_len);
 	if (!ret) {
-		ret = hx_sram_write(ts, HX_CONFIG + low, cfg + low,
-				    ALIGN(high, 4) - low);
-		pr_info("hx83102d: cfg write (%u bytes) -> %d\n",
+		ret = hx_sram_write_checked(ts, "cfg", HX_CONFIG + low,
+					    cfg + low, ALIGN(high, 4) - low,
+					    false);
+		pr_info("hx83102d: cfg write+crc (%u bytes) -> %d\n",
 			ALIGN(high, 4) - low, ret);
-		if (!ret)
-			hx_verify(ts, "cfg", HX_CONFIG + low, cfg + low,
-				  ALIGN(high, 4) - low);
 	}
 	if (!ret && overlay) {
-		ret = hx_sram_write(ts, overlay_addr, overlay, overlay_len);
-		pr_info("hx83102d: overlay write -> %d\n", ret);
-		if (!ret)
-			hx_verify(ts, "overlay", overlay_addr, overlay,
-				  overlay_len);
+		/* Vendor himax_sram_write_crc_check(): HW CRC must be 0. */
+		ret = hx_sram_write_checked(ts, "overlay", overlay_addr, overlay,
+					    overlay_len, true);
+		pr_info("hx83102d: overlay write+crc -> %d\n", ret);
 	}
-	if (!ret)
-		hx_crc_check(ts, "code", HX_CODE, fw->data + hdr, code_len);
-	if (!ret)
-		hx_crc_check(ts, "cfg", HX_CONFIG + low, cfg + low,
-			     ALIGN(high, 4) - low);
-	if (!ret)
-		hx_crc_check(ts, "overlay", overlay_addr, overlay, overlay_len);
+	if (!ret && overlay)
+		hx_crc_check(ts, "code-after-overlay", HX_CODE, fw->data + hdr,
+			     code_len);
 	if (!ret)
 		(void)hx_write_check(ts, "overlay ack", 0x10007ffc, 0x66,
 				     ~0U);
@@ -562,6 +638,12 @@ static int hx_load_image(struct hx_ts *ts, const struct firmware *fw)
 			goto out;
 		}
 		mode_sw = get_unaligned_le32(fw->data + HX_MODE_SWITCH_OFF);
+		/* Vendor fp_clean_sram_0f(mode_switch, 4, 0) first. */
+		{
+			static const u8 zero4[4];
+
+			(void)hx_sram_write(ts, HX_MODE_SWITCH, zero4, 4);
+		}
 		ret = hx_sram_write(ts, HX_MODE_SWITCH,
 				    fw->data + HX_MODE_SWITCH_OFF, 4);
 		pr_info("hx83102d: mode switch @%08x <= %08x (fw+0x%x) write -> %d\n",
@@ -581,7 +663,7 @@ out:
 
 static int hx_read_frame(struct hx_ts *ts, u8 *frame);
 
-static void hx_probe_report(struct hx_ts *ts)
+static bool hx_probe_report(struct hx_ts *ts)
 {
 	u8 a[56], b[56];
 	u8 on = 1, off = 0;
@@ -605,6 +687,7 @@ static void hx_probe_report(struct hx_ts *ts)
 		(int)sizeof(a), a);
 	pr_info("hx83102d: report B (no 0x11) sum %d: %*ph\n", nb,
 		(int)sizeof(b), b);
+	return na || nb;
 }
 
 static void hx_dump_frames(struct hx_ts *ts, int count)
@@ -628,6 +711,7 @@ static int hx_boot(struct hx_ts *ts)
 	const struct firmware *fw;
 	u32 v = 0;
 	int ret, i;
+	bool reported = false;
 
 	ret = request_firmware(&fw, ts->fw_name, &ts->spi->dev);
 	if (ret)
@@ -662,10 +746,20 @@ static int hx_boot(struct hx_ts *ts)
 		goto dump;
 	}
 
-	/* Vendor himax_power_on_init(): raw-out and DSRAM function select,
-	 * done before the SRAM download, never after the firmware is up. */
-	(void)hx_write_check(ts, "rawout (pre-load)", 0x800204f4, 0, ~0U);
-	(void)hx_write_check(ts, "dsram (pre-load)", 0x10007ffc, 0, ~0U);
+	/* Vendor himax_power_on_init(): raw-out + DSRAM func select, then a
+	 * full sense_on(0) before the update flow restarts with reset. */
+	(void)hx_write_check(ts, "rawout (power-on init)", 0x800204f4, 0, ~0U);
+	(void)hx_write_check(ts, "dsram (power-on init)", 0x10007ffc, 0, ~0U);
+	ret = hx_sense_on(ts);
+	pr_info("hx83102d: power_on_init sense_on -> %d\n", ret);
+
+	/* Vendor hx83102d_nf_zf_part_info(): sys_reset + sense_off again. */
+	hx_sys_reset(ts);
+	ret = hx_sense_off(ts);
+	if (ret) {
+		pr_info("hx83102d: sense-off (pre-download) failed, dump anyway\n");
+		goto dump;
+	}
 
 	ret = hx_load_image(ts, fw);
 	if (ret) {
@@ -673,21 +767,16 @@ static int hx_boot(struct hx_ts *ts)
 		goto out;
 	}
 
-	/* Vendor hx_dis_rload_0f(): disable flash reload, verify it stuck. */
-	for (i = 0; i < 10; i++) {
-		hx_reg_write(ts, 0x10007f00, 0x9aa9);
-		if (hx_reg_read(ts, 0x10007f00, &v, sizeof(v)))
-			break;
-		if ((v & 0xffff) == 0x9aa9)
-			break;
-		usleep_range(5000, 5100);
-	}
-	pr_info("hx83102d: reload disable %08x after %d try\n", v, i + 1);
+	/* Vendor hx_dis_rload_0f(): disable flash reload, require all 4 bytes. */
+	if (hx_reload_disabled(ts))
+		pr_info("hx83102d: reload disable warning: did not verify\n");
 	msleep(10);
 
 	/* Vendor himax_read_FW_ver(): sense on, then wait for the MCU. */
 	ret = hx_sense_on(ts);
 	pr_info("hx83102d: sense on for boot -> %d\n", ret);
+	hx_dbg32(ts, "reload disable after first sense_on", 0x10007f00);
+	hx_dbg32(ts, "reload status1 after first sense_on", HX_RELOAD_STATUS1);
 	if (!ret)
 		ret = hx_wait_reload_ok(ts);
 
@@ -711,6 +800,24 @@ static int hx_boot(struct hx_ts *ts)
 		hx_dbg32(ts, "overlay ack before final boot", 0x10007ffc);
 		ret = hx_sense_on(ts);
 		pr_info("hx83102d: sense on (final) -> %d\n", ret);
+		msleep(100);
+		hx_dbg32(ts, "reload disable after final boot", 0x10007f00);
+		reported = hx_probe_report(ts);
+
+		/* Vendor slice: hx83102d_0f_overlay() ends with
+		 * himax_sense_on_by_sys_rst().  If the normal reset boot yields
+		 * no report bytes, try the 0x90000018=0x55 variant too. */
+		if (!reported) {
+			pr_info("hx83102d: no report data, trying sense_on_by_sys_rst\n");
+			ret = hx_sense_on_by_sys_rst(ts);
+			pr_info("hx83102d: sense on (final sys_rst 0x18=0x55) -> %d\n",
+				ret);
+			msleep(100);
+			hx_dbg32(ts, "reload disable after sys_rst boot", 0x10007f00);
+			reported = hx_probe_report(ts);
+		}
+		pr_info("hx83102d: report data present: %s\n",
+			reported ? "YES" : "NO");
 	}
 
 	msleep(100);
@@ -732,11 +839,8 @@ dump:
 	 * (0x90000018=0x55) instead of the 0x31/0x32 sequence.  Try that once
 	 * and read the report stack again; the two dumps show which boot works.
 	 */
-	pr_info("hx83102d: retry boot via 0x90000018=0x55\n");
-	hx_interface_on(ts);
-	(void)hx_write_check(ts, "5c (retry)", 0x9000005c, 0, 0xff);
-	(void)hx_write_check(ts, "sys reset 18 (retry)", 0x90000018, 0x55, ~0U);
-	hx_reload_to_active(ts);
+	pr_info("hx83102d: retry boot via sense_on_by_sys_rst\n");
+	hx_sense_on_by_sys_rst(ts);
 	msleep(100);
 	hx_dbg32(ts, "retry a8", 0x900000a8);
 	hx_dbg32(ts, "retry 5c", 0x9000005c);

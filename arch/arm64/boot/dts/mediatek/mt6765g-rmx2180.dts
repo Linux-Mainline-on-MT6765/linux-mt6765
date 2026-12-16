@@ -36,7 +36,7 @@
 	};
 
 	chosen {
-		bootargs = "console=tty0 console=ttyGS0 root=/dev/mmcblk0p44 rootwait rootdelay=2 pmos.debug-shell clk_ignore_unused regulator_ignore_unused pd_ignore_unused loglevel=8 fbcon=map:0 fw_devlink=permissive";
+		bootargs = "console=tty0 console=ttyGS0 root=/dev/mmcblk0p45 rootwait rootdelay=2 pmos.debug-shell clk_ignore_unused regulator_ignore_unused pd_ignore_unused loglevel=8 fbcon=map:0 fw_devlink=permissive";
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
@@ -62,7 +62,9 @@
 		compatible = "mediatek,mt6765-devinfo";
 	};
 
-	/* CONSYS hardware startup + ROM patch; WMT/STP still lives in userspace. */
+	/* CONSYS hardware startup + ROM patch; WMT/STP still lives in userspace.
+	 * Keep the legacy board node: the commonized tb_consys node's register
+	 * layout breaks firmware patch download in wifi-fwdl on this board. */
 	consys: consys@18002000 {
 		compatible = "mediatek,mt6765-consys";
 		#address-cells = <2>;
@@ -1101,6 +1103,10 @@
 		ti,boost-voltage = <4998000>;
 		ti,boost-max-current = <1300000>;
 		ti,use-ilim-pin;
+		/* Stock charger HAL defaults input current to 2000 mA; the
+		 * chip's 500 mA SDP default cannot cover system load.
+		 */
+		input-current-limit-microamp = <2000000>;
 		wakeup-source;
 	};
 };
@@ -1182,7 +1188,8 @@
 };
 
 &devapc {
-	status = "okay";
+	/* Disabled: floods dmesg with spurious Read Violation reports. */
+	status = "disabled";
 };
 
 &rng {
@@ -1734,4 +1741,46 @@
 
 &tb_gpu {
 	status = "okay";
+	/*
+	 * GPU DVFS on the RMX2180 has no DVFSRC/vgpu regulator exposed in
+	 * mainline; the GPU shares VPROC with the CPUs, so scaling that rail
+	 * directly from the GPU OPPs would fight mediatek-cpufreq.  Feed the
+	 * OPP core a fixed 0.8 V always-on regulator (lets devfreq scale the
+	 * MFG clock without touching VPROC) and use a flat-voltage table.
+	 */
+	gpu-supply = <&gpu_vreg>;
+	operating-points-v2 = <&rmx_gpu_opp>;
 };
+
+/ {
+	gpu_vreg: regulator-gpu {
+		compatible = "regulator-fixed";
+		regulator-name = "gpu-vreg";
+		regulator-min-microvolt = <800000>;
+		regulator-max-microvolt = <800000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	rmx_gpu_opp: opp-table-gpu-rmx {
+		compatible = "operating-points-v2";
+
+		opp-400000000 {
+			opp-hz = /bits/ 64 <400000000>;
+			opp-microvolt = <800000>;
+		};
+
+		opp-500000000 {
+			opp-hz = /bits/ 64 <500000000>;
+			opp-microvolt = <800000>;
+		};
+
+		opp-680000000 {
+			opp-hz = /bits/ 64 <680000000>;
+			opp-microvolt = <800000>;
+		};
+	};
+};
+
+/* Vendor-derived 6000 mAh battery OCV tables (override the board bat_profile). */
+#include "mt6765g-rmx2180-battery.dtsi"

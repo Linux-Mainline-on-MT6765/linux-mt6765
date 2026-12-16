@@ -92,6 +92,8 @@ struct bq25890_init_data {
 	u8 treg;	/* thermal regulation threshold */
 	u8 rbatcomp;	/* IBAT sense resistor value    */
 	u8 vclamp;	/* IBAT compensation voltage limit */
+	u8 iinlim;	/* input current limit		*/
+	bool has_iinlim; /* iinlim was requested via DT	*/
 };
 
 struct bq25890_state {
@@ -465,6 +467,43 @@ static int bq25890_get_vbus_voltage(struct bq25890_device *bq)
 	return bq25890_find_val(ret, TBL_VBUSV);
 }
 
+static int bq25890_set_input_current_limit(struct bq25890_device *bq)
+{
+	int cur, ret;
+
+	if (!bq->init_data.has_iinlim)
+		return 0;
+
+	cur = bq25890_field_read(bq, F_IINLIM);
+	if (cur == bq->init_data.iinlim)
+		return 0;
+
+	/* Keep BC1.2 auto-detection from overwriting the configured limit. */
+	ret = bq25890_field_write(bq, F_AUTO_DPDM_EN, 0);
+	if (ret < 0)
+		return ret;
+
+	return bq25890_field_write(bq, F_IINLIM, bq->init_data.iinlim);
+}
+
+static void bq25890_log_limits(struct bq25890_device *bq)
+{
+	int iinlim = bq25890_field_read(bq, F_IINLIM);
+	int idpm_lim = bq25890_field_read(bq, F_IDPM_LIM);
+	int idpm_stat = bq25890_field_read(bq, F_IDPM_STAT);
+	int vdpm_stat = bq25890_field_read(bq, F_VDPM_STAT);
+	int vbusv = bq25890_field_read(bq, F_VBUSV);
+	int ichgr = bq25890_field_read(bq, F_ICHGR);
+
+	dev_info(bq->dev,
+		 "IINLIM=%d mA IDPM_LIM=%d mA IDPM_STAT=%d VDPM_STAT=%d VBUS=%d mV ICHG=%d mA\n",
+		 iinlim >= 0 ? (int)(bq25890_find_val((u8)iinlim, TBL_IINLIM) / 1000) : -1,
+		 idpm_lim >= 0 ? (int)(bq25890_find_val((u8)idpm_lim, TBL_IINLIM) / 1000) : -1,
+		 idpm_stat, vdpm_stat,
+		 vbusv >= 0 ? (int)(bq25890_find_val((u8)vbusv, TBL_VBUSV) / 1000) : -1,
+		 ichgr >= 0 ? ichgr * 50 : -1);
+}
+
 static void bq25890_update_state(struct bq25890_device *bq,
 				 enum power_supply_property psp,
 				 struct bq25890_state *state)
@@ -475,6 +514,7 @@ static void bq25890_update_state(struct bq25890_device *bq,
 	mutex_lock(&bq->lock);
 	/* update state in case we lost an interrupt */
 	__bq25890_handle_irq(bq);
+	bq25890_set_input_current_limit(bq);
 	*state = bq->state;
 	do_adc_conv = (!state->online || state->hiz) && bq25890_is_adc_property(psp);
 	if (do_adc_conv)
@@ -839,6 +879,13 @@ static irqreturn_t __bq25890_handle_irq(struct bq25890_device *bq)
 		new_state.hiz = 1;
 	}
 
+	if (new_state.online && !bq->state.online) {
+		ret = bq25890_set_input_current_limit(bq);
+		if (ret < 0)
+			goto error;
+		bq25890_log_limits(bq);
+	}
+
 	/* Should period ADC sampling be enabled? */
 	adc_conv_rate = bq->state.online && !bq->state.hiz;
 	new_adc_conv_rate = new_state.online && !new_state.hiz;
@@ -983,6 +1030,14 @@ static int bq25890_hw_init(struct bq25890_device *bq)
 		dev_dbg(bq->dev, "Config ADC failed %d\n", ret);
 		return ret;
 	}
+
+	ret = bq25890_set_input_current_limit(bq);
+	if (ret < 0) {
+		dev_dbg(bq->dev, "Setting input current limit failed %d\n", ret);
+		return ret;
+	}
+
+	bq25890_log_limits(bq);
 
 	return 0;
 }
@@ -1448,6 +1503,12 @@ static int bq25890_fw_probe(struct bq25890_device *bq)
 
 	init->ilim_en = device_property_read_bool(bq->dev, "ti,use-ilim-pin");
 	init->boostf = device_property_read_bool(bq->dev, "ti,boost-low-freq");
+
+	if (device_property_read_u32(bq->dev, "input-current-limit-microamp",
+				     &val) == 0) {
+		init->iinlim = bq25890_find_idx(val, TBL_IINLIM);
+		init->has_iinlim = true;
+	}
 
 	return 0;
 }
