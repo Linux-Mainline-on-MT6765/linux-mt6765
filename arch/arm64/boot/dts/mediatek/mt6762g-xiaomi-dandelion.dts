@@ -31,7 +31,7 @@
 	};
 
 	chosen {
-		bootargs = "earlycon=mtk8250,0x11002000 video=DSI-1 console=ttyS0,921600n1 console=tty0 console=ttyGS0 clk_ignore_unused regulator_ignore_unused pd_ignore_unused PMOS_NOSPLASH pstore.update_ms=1000 fbcon=map:0 fb.lockless_register_fb=1";
+		bootargs = "earlycon=mtk8250,0x11002000 video=DSI-1 console=ttyS0,921600n1 console=tty0 console=ttyS0 console=ttyGS0 clk_ignore_unused regulator_ignore_unused pd_ignore_unused PMOS_NOSPLASH root=/dev/mmcblk0p41 pstore.update_ms=1000 fbcon=map:0 fb.lockless_register_fb=1";
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
@@ -161,40 +161,6 @@
 		regulator-max-microvolt = <1800000>;
 	};
 
-	/* CONSYS hardware startup + ROM patch. */
-	consys: consys@18002000 {
-		compatible = "mediatek,mt6765-consys";
-		#address-cells = <2>;
-		#size-cells = <2>;
-
-		reg = <0 0x18002000 0 0x1000>,	/* 0: mcu */
-		      <0 0x10007000 0 0x100>,	/* 1: ap_rgu */
-		      <0 0x10001000 0 0x1000>,	/* 2: topckgen */
-		      <0 0x10006000 0 0x1000>,	/* 3: spm */
-		      <0 0x18007000 0 0x1000>,	/* 4: hif_on */
-		      <0 0x180b1000 0 0x1000>,	/* 5: top_misc_off */
-		      <0 0x180a3000 0 0x1000>,	/* 6: cfg_on */
-		      <0 0 0 0>,			/* 7: unused */
-		      <0 0x180c1000 0 0x1000>,	/* 8: top_misc_on */
-		      <0 0x18004000 0 0x1000>,	/* 9: pdma */
-		      <0 0 0 0>,			/* 10: unused */
-		      <0 0 0 0>,			/* 11: unused */
-		      <0 0x1020e000 0 0x1000>;	/* 12: infracfg */
-
-		interrupts = <GIC_SPI 267 IRQ_TYPE_EDGE_RISING>,
-			     <GIC_SPI 269 IRQ_TYPE_EDGE_RISING>,
-			     <GIC_SPI 270 IRQ_TYPE_LEVEL_HIGH>;
-		memory-region = <&consys_mem>;
-		power-domains = <&spm MT6765_POWER_DOMAIN_CONN>;
-
-		vcn18-supply = <&mt6357_vcn18_reg>;
-		vcn28-supply = <&mt6357_vcn28_reg>;
-		vcn33_bt-supply = <&mt6357_vcn33_bt_reg>;
-
-		mediatek,adie-pinmux-base = /bits/ 64 <0x10005000>;
-		mediatek,adie-drv-base = /bits/ 64 <0x10002c00>;
-	};
-
 	/*
 	 * BTIF as 8250 UART + serdev STP bridge.
 	 * The 8250 node provides MMIO UART access; the child serdev node binds
@@ -213,6 +179,7 @@
 		btif_stp: bluetooth {
 			compatible = "mediatek,mt6765-stp-btif";
 			current-speed = <115200>;
+			status = "okay";
 		};
 	};
 
@@ -230,7 +197,7 @@
 		wifi_wmt@4 {
 			reg = <4>;
 			compatible = "stp-client,wifi";
-			consys = <&consys>;
+			consys = <&tb_consys>;
 		};
 
 		raw@9 {
@@ -242,6 +209,7 @@
 	stp_hub_bt {
 		compatible = "stp-hub";
 		stp-host = <&btif_stp>;
+		depends-on = <&tb_consys>;
 		#address-cells = <1>;
 		#size-cells = <0>;
 
@@ -257,12 +225,12 @@
 	};
 
 	/* Wi-Fi AXI device inside CONSYS; fullmac driver binds to this. */
-	wifi@18000000 {
-		compatible = "mediatek,wifi";
-		reg = <0 0x18000000 0 0x100000>;
-		interrupts = <GIC_SPI 268 IRQ_TYPE_LEVEL_LOW>;
-		memory-region = <&wifi_mem>;
-	};
+	//wifi@18000000 {
+	//	compatible = "mediatek,wifi";
+	//	reg = <0 0x18000000 0 0x100000>;
+	//	interrupts = <GIC_SPI 268 IRQ_TYPE_LEVEL_LOW>;
+	//	memory-region = <&wifi_mem>;
+	//};
 
 	mddriver: mddriver@10014000 {
 		compatible = "mediatek,mddriver", "mediatek,mddriver-mt6765";
@@ -415,6 +383,20 @@
 			remote-endpoint = <&dsi_in>;
 		};
 	};
+};
+
+&tb_consys {
+	status = "okay";
+	memory-region = <&consys_mem>;
+	vcn18-supply = <&mt6357_vcn18_reg>;
+	vcn28-supply = <&mt6357_vcn28_reg>;
+	vcn33-wifi-supply = <&mt6357_vcn33_wifi_reg>;
+	vcn33_bt-supply = <&mt6357_vcn33_bt_reg>;
+};
+
+&tb_wifi {
+	status = "okay";
+	memory-region = <&wifi_mem>;
 };
 
 &dsi {
@@ -838,7 +820,7 @@
 };
 
 &iommu {
-	status = "okay";
+	status = "disabled";
 };
 
 &auxadc {
@@ -861,4 +843,8 @@
 		interrupt-parent = <&pio>;
 		interrupts = <0 IRQ_TYPE_EDGE_FALLING>;
 	};
+};
+
+&tb_gpu {
+	status = "okay";
 };
