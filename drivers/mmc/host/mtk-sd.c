@@ -304,8 +304,11 @@
 #define EMMC50_CFG_CRCSTS_EDGE    BIT(3)   /* RW */
 #define EMMC50_CFG_CFCSTS_SEL     BIT(4)   /* RW */
 #define EMMC50_CFG_CMD_RESP_SEL   BIT(9)   /* RW */
+#define EMMC50_CFG_END_BIT_CHK_CNT GENMASK(8, 5)  /* RW */
+#define EMMC50_CFG_READ_DAT_CNT   GENMASK(23, 21) /* RW */
 
 /* EMMC50_CFG1 mask */
+#define EMMC50_CFG1_CKSWITCH_CNT  GENMASK(10, 8) /* RW */
 #define EMMC50_CFG1_DS_CFG        BIT(28)  /* RW */
 
 /* EMMC50_CFG2 mask */
@@ -445,11 +448,16 @@ struct mtk_mmc_compatible {
 	u8 stop_dly_sel;
 	u8 pop_en_cnt;
 	bool enhance_rx;
+	bool enhance_rx_top_only;
 	bool support_64g;
 	bool use_internal_cd;
 	bool support_new_tx;
 	bool support_new_rx;
 	bool support_spm_res_release;
+	/* eMMC 5.0 read path counters for HS400, where reset values don't work */
+	u8 hs400_read_dat_cnt;
+	u8 hs400_end_bit_chk_cnt;
+	u8 hs400_ckswitch_cnt;
 };
 
 struct msdc_tune_para {
@@ -674,6 +682,27 @@ static const struct mtk_mmc_compatible mt8183_compat = {
 	.stop_dly_sel = 3,
 	.enhance_rx = true,
 	.support_64g = true,
+};
+
+static const struct mtk_mmc_compatible mt6765_top_compat = {
+	.clk_div_bits = 12,
+	.recheck_sdio_irq = false,
+	.hs400_tune = false,
+	/* Its pad delays, the data strobe's with them, are in the top block */
+	.needs_top_base = true,
+	.pad_tune_reg = MSDC_PAD_TUNE0,
+	.async_fifo = true,
+	.data_tune = false,
+	.busy_check = true,
+	.stop_clk_fix = true,
+	.stop_dly_sel = 3,
+	.enhance_rx = true,
+	.enhance_rx_top_only = true,
+	.support_64g = false,
+	/* As MediaTek's MT6765 BSP sets them for HS400 */
+	.hs400_read_dat_cnt = 1,
+	.hs400_end_bit_chk_cnt = 3,
+	.hs400_ckswitch_cnt = 5,
 };
 
 static const struct mtk_mmc_compatible mt8516_compat = {
@@ -971,19 +1000,53 @@ static int msdc_ungate_clock(struct msdc_host *host)
 	u32 val;
 	int ret;
 
-	clk_prepare_enable(host->h_clk);
-	clk_prepare_enable(host->bus_clk);
-	clk_prepare_enable(host->src_clk);
-	clk_prepare_enable(host->src_clk_cg);
-	clk_prepare_enable(host->crypto_clk);
+	ret = clk_prepare_enable(host->h_clk);
+	if (ret)
+		return ret;
+
+	ret = clk_prepare_enable(host->bus_clk);
+	if (ret)
+		goto err_h_clk;
+
+	ret = clk_prepare_enable(host->src_clk);
+	if (ret)
+		goto err_bus_clk;
+
+	ret = clk_prepare_enable(host->src_clk_cg);
+	if (ret)
+		goto err_src_clk;
+
+	ret = clk_prepare_enable(host->crypto_clk);
+	if (ret)
+		goto err_src_clk_cg;
+
 	ret = clk_bulk_prepare_enable(MSDC_NR_CLOCKS, host->bulk_clks);
 	if (ret) {
 		dev_err(host->dev, "Cannot enable pclk/axi/ahb clock gates\n");
-		return ret;
+		goto err_crypto_clk;
 	}
 
-	return readl_poll_timeout(host->base + MSDC_CFG, val,
-				  (val & MSDC_CFG_CKSTB), 1, 20000);
+	ret = readl_poll_timeout(host->base + MSDC_CFG, val,
+				 (val & MSDC_CFG_CKSTB), 1, 20000);
+	if (ret)
+		goto err_bulk_clks;
+
+	return 0;
+
+err_bulk_clks:
+	clk_bulk_disable_unprepare(MSDC_NR_CLOCKS, host->bulk_clks);
+err_crypto_clk:
+	clk_disable_unprepare(host->crypto_clk);
+err_src_clk_cg:
+	clk_disable_unprepare(host->src_clk_cg);
+err_src_clk:
+	clk_disable_unprepare(host->src_clk);
+err_bus_clk:
+	clk_disable_unprepare(host->bus_clk);
+err_h_clk:
+	clk_disable_unprepare(host->h_clk);
+
+	return ret;
 }
 
 static void msdc_new_tx_setting(struct msdc_host *host)
@@ -2021,7 +2084,7 @@ static void msdc_init_hw(struct msdc_host *host)
 			pb2_val |= FIELD_PREP(MSDC_PB2_CRCSTSENSEL, 2);
 		} else if (host->top_base) {
 			sdr_set_bits(host->top_base + EMMC_TOP_CONTROL, SDC_RX_ENH_EN);
-		} else {
+		} else if (!host->dev_comp->enhance_rx_top_only) {
 			sdr_set_bits(host->base + SDC_ADV_CFG0, SDC_RX_ENHANCE_EN);
 		}
 	}
@@ -2645,6 +2708,14 @@ static int msdc_prepare_hs400_tuning(struct mmc_host *mmc, struct mmc_ios *ios)
 	sdr_clr_bits(host->base + MSDC_PATCH_BIT2, MSDC_PATCH_BIT2_CFGCRCSTS);
 	/* to improve read performance, set outstanding to 2 */
 	sdr_set_field(host->base + EMMC50_CFG3, EMMC50_CFG3_OUTS_WR, 2);
+	if (host->dev_comp->hs400_read_dat_cnt) {
+		sdr_set_field(host->base + EMMC50_CFG0, EMMC50_CFG_READ_DAT_CNT,
+			      host->dev_comp->hs400_read_dat_cnt);
+		sdr_set_field(host->base + EMMC50_CFG0, EMMC50_CFG_END_BIT_CHK_CNT,
+			      host->dev_comp->hs400_end_bit_chk_cnt);
+		sdr_set_field(host->base + EMMC50_CFG1, EMMC50_CFG1_CKSWITCH_CNT,
+			      host->dev_comp->hs400_ckswitch_cnt);
+	}
 
 	return 0;
 }
@@ -3020,6 +3091,10 @@ static int msdc_drv_probe(struct platform_device *pdev)
 
 	host->dev_comp = of_device_get_match_data(&pdev->dev);
 
+	if (host->dev_comp == &mt6765_compat &&
+	    platform_get_resource(pdev, IORESOURCE_MEM, 1))
+		host->dev_comp = &mt6765_top_compat;
+
 	if (host->dev_comp->needs_top_base) {
 		host->top_base = devm_platform_ioremap_resource(pdev, 1);
 		if (IS_ERR(host->top_base))
@@ -3144,7 +3219,8 @@ static int msdc_drv_probe(struct platform_device *pdev)
 	ret = msdc_ungate_clock(host);
 	if (ret) {
 		dev_err(&pdev->dev, "Cannot ungate clocks!\n");
-		goto release_clk;
+		platform_set_drvdata(pdev, NULL);
+		goto release_mem;
 	}
 	msdc_init_hw(host);
 
@@ -3200,7 +3276,6 @@ end:
 	pm_runtime_disable(host->dev);
 release:
 	msdc_deinit_hw(host);
-release_clk:
 	msdc_gate_clock(host);
 	platform_set_drvdata(pdev, NULL);
 release_mem:
