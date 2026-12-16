@@ -15,10 +15,15 @@
 #define AW2013_RSTR 0x00
 #define AW2013_RSTR_RESET 0x55
 #define AW2013_RSTR_CHIP_ID 0x33
+#define AW2016_RSTR_CHIP_ID 0x09
 
 /* Global control register */
 #define AW2013_GCR 0x01
 #define AW2013_GCR_ENABLE BIT(0)
+
+/* Global control register 2 (AW2016 only) */
+#define AW2016_GCR2 0x04
+#define AW2016_GCR2_IMAX 0x02
 
 /* LED channel enable register */
 #define AW2013_LCTR 0x30
@@ -53,6 +58,33 @@
 
 struct aw2013;
 
+struct aw2013_chip_data {
+	u8 chip_id;
+	u8 gcr_enable;
+	u8 gcr_disable;
+	u8 lcfg_imax_mask;
+	u8 lcfg_imax_max;
+	bool has_gcr2;
+};
+
+static const struct aw2013_chip_data aw2013_chip_data = {
+	.chip_id = AW2013_RSTR_CHIP_ID,
+	.gcr_enable = AW2013_GCR_ENABLE,
+	.gcr_disable = 0,
+	.lcfg_imax_mask = AW2013_LCFG_IMAX_MASK,
+	.lcfg_imax_max = 3,
+	.has_gcr2 = false,
+};
+
+static const struct aw2013_chip_data aw2016_chip_data = {
+	.chip_id = AW2016_RSTR_CHIP_ID,
+	.gcr_enable = BIT(0) | BIT(1),
+	.gcr_disable = BIT(1),
+	.lcfg_imax_mask = GENMASK(3, 0),
+	.lcfg_imax_max = 15,
+	.has_gcr2 = true,
+};
+
 struct aw2013_led {
 	struct aw2013 *chip;
 	struct led_classdev cdev;
@@ -66,6 +98,7 @@ struct aw2013 {
 	struct i2c_client *client;
 	struct aw2013_led leds[AW2013_MAX_LEDS];
 	struct regmap *regmap;
+	const struct aw2013_chip_data *data;
 	int num_leds;
 	bool enabled;
 };
@@ -74,17 +107,29 @@ static int aw2013_chip_init(struct aw2013 *chip)
 {
 	int i, ret;
 
-	ret = regmap_write(chip->regmap, AW2013_GCR, AW2013_GCR_ENABLE);
+	ret = regmap_write(chip->regmap, AW2013_GCR, chip->data->gcr_enable);
 	if (ret) {
 		dev_err(&chip->client->dev, "Failed to enable the chip: %d\n",
 			ret);
 		return ret;
 	}
 
+	if (chip->data->has_gcr2) {
+		usleep_range(2000, 3000);
+		ret = regmap_write(chip->regmap, AW2016_GCR2,
+				   AW2016_GCR2_IMAX);
+		if (ret) {
+			dev_err(&chip->client->dev,
+				"Failed to set global maximum current: %d\n",
+				ret);
+			return ret;
+		}
+	}
+
 	for (i = 0; i < chip->num_leds; i++) {
 		ret = regmap_update_bits(chip->regmap,
 					 AW2013_LCFG(chip->leds[i].num),
-					 AW2013_LCFG_IMAX_MASK,
+					 chip->data->lcfg_imax_mask,
 					 chip->leds[i].imax);
 		if (ret) {
 			dev_err(&chip->client->dev,
@@ -104,7 +149,7 @@ static void aw2013_chip_disable(struct aw2013 *chip)
 	if (!chip->enabled)
 		return;
 
-	regmap_write(chip->regmap, AW2013_GCR, 0);
+	regmap_write(chip->regmap, AW2013_GCR, chip->data->gcr_disable);
 
 	ret = regulator_bulk_disable(ARRAY_SIZE(chip->regulators),
 				     chip->regulators);
@@ -292,7 +337,8 @@ static int aw2013_probe_dt(struct aw2013 *chip)
 		init_data.fwnode = of_fwnode_handle(child);
 
 		if (!of_property_read_u32(child, "led-max-microamp", &imax)) {
-			led->imax = min_t(u32, imax / 5000, 3);
+			led->imax = min_t(u32, imax / 5000,
+					  chip->data->lcfg_imax_max);
 		} else {
 			led->imax = 1; // 5mA
 			dev_info(&chip->client->dev,
@@ -348,6 +394,12 @@ static int aw2013_probe(struct i2c_client *client)
 	chip->client = client;
 	i2c_set_clientdata(client, chip);
 
+	chip->data = device_get_match_data(&client->dev);
+	if (!chip->data) {
+		ret = -EINVAL;
+		goto error;
+	}
+
 	chip->regmap = devm_regmap_init_i2c(client, &aw2013_regmap_config);
 	if (IS_ERR(chip->regmap)) {
 		ret = PTR_ERR(chip->regmap);
@@ -383,7 +435,7 @@ static int aw2013_probe(struct i2c_client *client)
 		goto error_reg;
 	}
 
-	if (chipid != AW2013_RSTR_CHIP_ID) {
+	if (chipid != chip->data->chip_id) {
 		dev_err(&client->dev, "Chip reported wrong ID: %x\n",
 			chipid);
 		ret = -ENODEV;
@@ -420,7 +472,8 @@ error:
 }
 
 static const struct of_device_id aw2013_match_table[] = {
-	{ .compatible = "awinic,aw2013", },
+	{ .compatible = "awinic,aw2013", .data = &aw2013_chip_data },
+	{ .compatible = "awinic,aw2016", .data = &aw2016_chip_data },
 	{ /* sentinel */ },
 };
 
