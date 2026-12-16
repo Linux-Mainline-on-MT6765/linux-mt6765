@@ -363,9 +363,10 @@ static int mtk_ccifreq_probe(struct platform_device *pdev)
 					       DEVFREQ_GOV_PASSIVE,
 					       passive_data);
 	if (IS_ERR(drv->devfreq)) {
-		ret = -EPROBE_DEFER;
-		dev_err(dev, "failed to add devfreq device: %ld\n",
-			PTR_ERR(drv->devfreq));
+		ret = dev_err_probe(dev, PTR_ERR(drv->devfreq),
+				    "failed to add devfreq device\n");
+		if (ret != -EPROBE_DEFER)
+			ret = -EPROBE_DEFER;
 		goto out_remove_opp_table;
 	}
 
@@ -408,6 +409,14 @@ static void mtk_ccifreq_remove(struct platform_device *pdev)
 		regulator_disable(drv->sram_reg);
 }
 
+static const struct mtk_ccifreq_platform_data mt6765_platform_data = {
+	.min_volt_shift = 100000,
+	.max_volt_shift = 350000,
+	.proc_max_volt = 1125000,
+	.sram_min_volt = 850000,
+	.sram_max_volt = 1125000,
+};
+
 static const struct mtk_ccifreq_platform_data mt8183_platform_data = {
 	.min_volt_shift = 100000,
 	.max_volt_shift = 200000,
@@ -423,6 +432,7 @@ static const struct mtk_ccifreq_platform_data mt8186_platform_data = {
 };
 
 static const struct of_device_id mtk_ccifreq_machines[] = {
+	{ .compatible = "mediatek,mt6765-cci", .data = &mt6765_platform_data },
 	{ .compatible = "mediatek,mt8183-cci", .data = &mt8183_platform_data },
 	{ .compatible = "mediatek,mt8186-cci", .data = &mt8186_platform_data },
 	{ },
