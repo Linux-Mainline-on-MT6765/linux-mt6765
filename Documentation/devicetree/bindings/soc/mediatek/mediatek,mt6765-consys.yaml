@@ -1,0 +1,148 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt6765-consys.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6765 CONNSYS
+
+maintainers:
+  - Yassin D. <yassinrsocial@proton.me>
+
+description: |
+  The MT6765 CONNSYS block provides the shared Wi-Fi, Bluetooth, FM and
+  GPS subsystem. Register windows are ordered according to the hardware
+  interface used by the board. The block is powered by the CONN domain.
+
+properties:
+  compatible:
+    const: mediatek,mt6765-consys
+
+  reg:
+    minItems: 10
+    maxItems: 13
+    description: CONNSYS register windows in hardware interface order.
+
+  reg-names:
+    items:
+      - const: mcu
+      - const: top-rgu
+      - const: infracfg
+      - const: spm
+      - const: conn-hif-on
+      - const: top-misc-off
+      - const: mcu-cfg-on
+      - const: mcu-cirq
+      - const: top-misc-on
+      - const: conn-hif-pdma
+
+  interrupts:
+    maxItems: 3
+    description: CONNSYS BGF, watchdog and conn2ap software interrupts.
+
+  power-domains:
+    maxItems: 1
+
+  clocks:
+    minItems: 1
+    maxItems: 4
+
+  clock-names:
+    oneOf:
+      - const: conn
+      - items:
+          - const: btif
+          - const: md2-26m
+          - const: md2-32k
+          - const: mdpll-26m
+
+  pmic:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Legacy phandle to the PMIC.
+
+  pinctrl-names:
+    description: |
+      Optional pinctrl states used by the WMT driver to drive the external
+      GPS LNA enable.  The board wires it to a GPIO; systems without an
+      external LNA may omit these properties.
+    items:
+      - const: default
+      - const: gps_lna_state_init
+      - const: gps_lna_state_oh
+      - const: gps_lna_state_ol
+
+  pinctrl-0: true
+  pinctrl-1: true
+  pinctrl-2: true
+  pinctrl-3: true
+
+  memory-region:
+    maxItems: 1
+    description: Shared CONNSYS EMI window used for firmware and MCU data.
+
+  resets:
+    maxItems: 1
+
+  reset-names:
+    const: mcu
+
+  vcn18-supply:
+    description: 1.8 V CONNSYS core supply.
+
+  vcn28-supply:
+    description: 2.8 V CONNSYS FM/GPS/efuse supply.
+
+  vcn33-bt-supply:
+    description: 3.3 V Bluetooth PA supply.
+
+  vcn33-wifi-supply:
+    description: 3.3 V Wi-Fi PA supply.
+
+  vcn33_bt-supply:
+    description: Legacy 3.3 V Bluetooth PA supply.
+
+  mediatek,adie-pinmux-base:
+    $ref: /schemas/types.yaml#/definitions/uint64
+    description: Analog die pin mux register address.
+
+  mediatek,adie-drv-base:
+    $ref: /schemas/types.yaml#/definitions/uint64
+    description: Analog die drive strength register address.
+
+  '#address-cells':
+    const: 2
+
+  '#size-cells':
+    const: 2
+
+required:
+  - compatible
+  - reg
+  - interrupts
+
+allOf:
+  - if:
+      not:
+        required:
+          - pmic
+    then:
+      required:
+        - power-domains
+        - vcn18-supply
+        - vcn28-supply
+  - if:
+      required:
+        - reg-names
+    then:
+      properties:
+        reg:
+          maxItems: 10
+      required:
+        - clocks
+        - clock-names
+        - resets
+        - reset-names
+        - vcn33-bt-supply
+        - vcn33-wifi-supply
+
+additionalProperties: false
