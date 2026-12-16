@@ -149,7 +149,7 @@ static int wusb3801_set_hold_role(const char *val, const struct kernel_param *kp
 			mutex_lock(&wusb3801->lock);
 			wusb3801->role_valid = false;
 			wusb3801->retries = 0;
-			mod_delayed_work(system_wq, &wusb3801->retry_work, 0);
+			mod_delayed_work(system_dfl_wq, &wusb3801->retry_work, 0);
 			mutex_unlock(&wusb3801->lock);
 		}
 	}
@@ -618,8 +618,8 @@ static void wusb3801_retry_work(struct work_struct *work)
 	mutex_lock(&wusb3801->lock);
 	ret = wusb3801_hw_update(wusb3801);
 	if (ret && ++wusb3801->retries < WUSB3801_MAX_RETRIES)
-		schedule_delayed_work(&wusb3801->retry_work,
-				      msecs_to_jiffies(WUSB3801_RETRY_DELAY_MS));
+		queue_delayed_work(system_dfl_wq, &wusb3801->retry_work,
+				   msecs_to_jiffies(WUSB3801_RETRY_DELAY_MS));
 	mutex_unlock(&wusb3801->lock);
 }
 
@@ -637,7 +637,7 @@ static irqreturn_t wusb3801_irq(int irq, void *data)
 	mutex_lock(&wusb3801->lock);
 	wusb3801->retries = 0;
 	if (wusb3801_hw_update(wusb3801) != 0)
-		mod_delayed_work(system_wq, &wusb3801->retry_work,
+		mod_delayed_work(system_dfl_wq, &wusb3801->retry_work,
 				 msecs_to_jiffies(WUSB3801_RETRY_DELAY_MS));
 	mutex_unlock(&wusb3801->lock);
 
@@ -859,7 +859,7 @@ static int wusb3801_probe(struct i2c_client *client)
 	}
 	mutex_unlock(&wusb3801_role_list_lock);
 	if (initial_deferred || !hold_role)
-		mod_delayed_work(system_wq, &wusb3801->retry_work,
+		mod_delayed_work(system_dfl_wq, &wusb3801->retry_work,
 				 msecs_to_jiffies(WUSB3801_RETRY_DELAY_MS));
 
 	fwnode_handle_put(connector);
