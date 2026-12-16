@@ -74,6 +74,7 @@
 
 static bool nowayout = WATCHDOG_NOWAYOUT;
 static unsigned int timeout;
+static bool start_at_probe;
 
 struct mtk_wdt_dev {
 	struct watchdog_device wdt_dev;
@@ -105,7 +106,7 @@ static const struct mtk_wdt_data mt6735_data = {
 	.toprgu_sw_rst_num = MT6735_TOPRGU_RST_NUM,
 };
 static const struct mtk_wdt_data mt6765_data = {
-	.toprgu_sw_rst_num = MT6765_TOPRGU_RST_NUM,
+	.toprgu_sw_rst_num = MT6765_TOPRGU_CAMSYS_RST + 1,
 };
 
 static const struct mtk_wdt_data mt6795_data = {
@@ -282,7 +283,7 @@ static int mtk_wdt_restart(struct watchdog_device *wdt_dev,
 
 	/* Enable reset in order to issue a system reset instead of an IRQ */
 	reg = readl(wdt_base + WDT_MODE);
-	reg &= ~WDT_MODE_IRQ_EN;
+	reg &= ~(WDT_MODE_IRQ_EN | WDT_MODE_DUAL_EN);
 	writel(reg | WDT_MODE_KEY, wdt_base + WDT_MODE);
 
 	while (1) {
@@ -340,7 +341,7 @@ static int mtk_wdt_stop(struct watchdog_device *wdt_dev)
 
 	spin_lock_irqsave(&mtk_wdt->lock, flags);
 	reg = readl(wdt_base + WDT_MODE);
-	reg &= ~WDT_MODE_EN;
+	reg &= ~(WDT_MODE_EN | WDT_MODE_IRQ_EN | WDT_MODE_DUAL_EN);
 	reg |= WDT_MODE_KEY;
 	iowrite32(reg, wdt_base + WDT_MODE);
 	spin_unlock_irqrestore(&mtk_wdt->lock, flags);
@@ -557,6 +558,12 @@ static int mtk_wdt_probe(struct platform_device *pdev)
 	}
 
 	mtk_wdt_init(&mtk_wdt->wdt_dev);
+	if (start_at_probe && !watchdog_hw_running(&mtk_wdt->wdt_dev)) {
+		err = mtk_wdt_start(&mtk_wdt->wdt_dev);
+		if (err)
+			return err;
+		set_bit(WDOG_HW_RUNNING, &mtk_wdt->wdt_dev.status);
+	}
 
 	watchdog_stop_on_reboot(&mtk_wdt->wdt_dev);
 	err = devm_watchdog_register_device(dev, &mtk_wdt->wdt_dev);
@@ -566,12 +573,20 @@ static int mtk_wdt_probe(struct platform_device *pdev)
 	if (irq > 0)
 		enable_irq(irq);
 
-	dev_info(dev, "Watchdog enabled (timeout=%d sec, nowayout=%d)\n",
-		 mtk_wdt->wdt_dev.timeout, nowayout);
+	dev_info(dev, "Watchdog enabled (timeout=%d sec, nowayout=%d, running=%d)\n",
+		 mtk_wdt->wdt_dev.timeout, nowayout,
+		 watchdog_hw_running(&mtk_wdt->wdt_dev));
 
 	return 0;
 }
 
+/*
+ * Nothing pings the watchdog while the system sleeps, so stop it there. That
+ * includes a watchdog running without an opener (left on by the bootloader
+ * or start_at_probe), which the watchdog core keeps fed only while awake.
+ * Stop it as late and restart it as early as possible, so that it still
+ * catches a device that hangs in its suspend or resume callbacks.
+ */
 static int mtk_wdt_suspend(struct device *dev)
 {
 	struct mtk_wdt_dev *mtk_wdt = dev_get_drvdata(dev);
@@ -599,8 +614,8 @@ static int mtk_wdt_resume(struct device *dev)
 static const struct of_device_id mtk_wdt_dt_ids[] = {
 	{ .compatible = "mediatek,mt2712-wdt", .data = &mt2712_data },
 	{ .compatible = "mediatek,mt6589-wdt", .data = &mt6589_data },
-	{ .compatible = "mediatek,mt6735-wdt", .data = &mt6735_data },
 	{ .compatible = "mediatek,mt6765-wdt", .data = &mt6765_data },
+	{ .compatible = "mediatek,mt6735-wdt", .data = &mt6735_data },
 	{ .compatible = "mediatek,mt6795-wdt", .data = &mt6795_data },
 	{ .compatible = "mediatek,mt7986-wdt", .data = &mt7986_data },
 	{ .compatible = "mediatek,mt7988-wdt", .data = &mt7988_data },
@@ -614,8 +629,8 @@ static const struct of_device_id mtk_wdt_dt_ids[] = {
 };
 MODULE_DEVICE_TABLE(of, mtk_wdt_dt_ids);
 
-static DEFINE_SIMPLE_DEV_PM_OPS(mtk_wdt_pm_ops,
-				mtk_wdt_suspend, mtk_wdt_resume);
+static DEFINE_NOIRQ_DEV_PM_OPS(mtk_wdt_pm_ops,
+			       mtk_wdt_suspend, mtk_wdt_resume);
 
 static struct platform_driver mtk_wdt_driver = {
 	.probe		= mtk_wdt_probe,
@@ -630,6 +645,9 @@ module_platform_driver(mtk_wdt_driver);
 
 module_param(timeout, uint, 0);
 MODULE_PARM_DESC(timeout, "Watchdog heartbeat in seconds");
+
+module_param(start_at_probe, bool, 0444);
+MODULE_PARM_DESC(start_at_probe, "Start the watchdog at probe if the bootloader left it off");
 
 module_param(nowayout, bool, 0);
 MODULE_PARM_DESC(nowayout, "Watchdog cannot be stopped once started (default="
