@@ -1422,6 +1422,7 @@
 	aud_mosi_on_pins: aud-mosi-on-pins {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO136__FUNC_AUD_CLK_MOSI>,
+				 <PINMUX_GPIO137__FUNC_AUD_SYNC_MOSI>,
 				 <PINMUX_GPIO138__FUNC_AUD_DAT_MOSI0>,
 				 <PINMUX_GPIO139__FUNC_AUD_DAT_MOSI1>;
 		};
@@ -1440,22 +1441,9 @@
 	aud_miso_on_pins: aud-miso-on-pins {
 		pins-cmd-dat {
 			pinmux = <PINMUX_GPIO140__FUNC_AUD_CLK_MISO>,
+				 <PINMUX_GPIO141__FUNC_AUD_SYNC_MISO>,
 				 <PINMUX_GPIO142__FUNC_AUD_DAT_MISO0>,
 				 <PINMUX_GPIO143__FUNC_AUD_DAT_MISO1>;
-		};
-	};
-
-	aud_extamp_left_pins: aud-extamp-left-pins {
-		pins-pa-en {
-			pinmux = <PINMUX_GPIO174__FUNC_GPIO174>;
-			output-low;
-		};
-	};
-
-	aud_extamp_right_pins: aud-extamp-right-pins {
-		pins-pa-en {
-			pinmux = <PINMUX_GPIO153__FUNC_GPIO153>;
-			output-low;
 		};
 	};
 
@@ -1753,28 +1741,20 @@
 		status = "okay";
 	};
 
-	ext_amp_left: audio-amp-left {
-		compatible = "simple-audio-amplifier";
-		enable-gpios = <&pio 151 GPIO_ACTIVE_HIGH>;
-		sound-name-prefix = "Left";
-	};
-
-	ext_amp_right: audio-amp-right {
-		compatible = "simple-audio-amplifier";
-		enable-gpios = <&pio 153 GPIO_ACTIVE_HIGH>;
-		sound-name-prefix = "Right";
-	};
-
+	/*
+	 * Outputs are driven by the MT6357 PMIC codec directly: HPL/HPR to
+	 * the 3.5 mm jack and HSO to the earpiece.  The loudspeaker is not
+	 * on a PMIC pin here; it hangs off the SIA8101/AW87xxx smart PA on
+	 * i2c5@0x58 (OWI/reset GPIO159, I2S3 on GPIO17-20), which has no
+	 * mainline driver yet.
+	 */
 	sound: sound {
 		compatible = "mediatek,mt6765-mt6357";
 		model = "Realme C15 (RMX2180)";
 		mediatek,platform = <&afe>;
 		mediatek,audio-codec = <&mt6357_snd>;
-		aux-devs = <&ext_amp_left>, <&ext_amp_right>;
-		audio-routing = "Left INL", "Headphones",
-				"Left INR", "Headphones",
-				"Right INL", "Headphones",
-				"Right INR", "Headphones";
+		audio-routing = "Headphone", "Headphones",
+				"Earpiece", "Hansdet";
 		pinctrl-names = "default", "miso_off", "miso_on",
 				"mosi_off", "mosi_on";
 		pinctrl-0 = <&aud_default_pins>;

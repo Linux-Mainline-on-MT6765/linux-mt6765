@@ -77,11 +77,15 @@ enum {
 static const struct snd_soc_dapm_widget mt6765_mt6357_widgets[] = {
 	SND_SOC_DAPM_OUTPUT("HDMI Out"),
 	SND_SOC_DAPM_SPK("Speaker", NULL),
+	SND_SOC_DAPM_HP("Headphone", NULL),
+	SND_SOC_DAPM_OUTPUT("Earpiece"),
 };
 
 static const struct snd_soc_dapm_route mt6765_mt6357_routes[] = {
 	{"HDMI Out", NULL, "2ND I2S Playback"},
 	{"DMIC In", NULL, "MICBIAS0"},
+	{"Headphone", NULL, "Headphones"},
+	{"Earpiece", NULL, "Hansdet"},
 };
 
 static int mt6765_mt6357_select_pins(struct device *dev,
