@@ -300,7 +300,7 @@
 		ranges;
 
 		soc_data: efuse@8000000 {
-			compatible = "mediatek,efuse";
+			compatible = "mediatek,mt6765-efuse", "mediatek,efuse";
 			reg = <0 0x08000000 0 0x10>;
 			#address-cells = <1>;
 			#size-cells = <1>;
@@ -329,7 +329,6 @@
 			#reset-cells = <1>;
 			compatible = "mediatek,mt6765-infracfg", "syscon";
 			reg = <0 0x10001000 0 0x1000>;
-			interrupts = <GIC_SPI 147 IRQ_TYPE_EDGE_RISING>;
 			#clock-cells = <1>;
 		};
 
@@ -338,7 +337,7 @@
 			reg = <0 0x10003000 0 0x1000>;
 		};
 
-		pio: pin-controller@10005000 {
+		pio: pinctrl@10005000 {
 			compatible = "mediatek,mt6765-pinctrl";
 			reg = <0 0x10005000 0 0x1000>,
 			      <0 0x10002c00 0 0x200>,
@@ -477,7 +476,7 @@
 			};
 		};
 
-		watchdog: reset-controller@10007000 {
+		watchdog: watchdog@10007000 {
 			#reset-cells = <1>;
 			compatible = "mediatek,mt6765-wdt",
 				     "mediatek,mt6589-wdt";
@@ -548,8 +547,7 @@
 			compatible = "mediatek,mt6765-gce";
 			reg = <0 0x10238000 0 0x4000>;
 
-			interrupts = <GIC_SPI 154 IRQ_TYPE_LEVEL_LOW>,
-				     <GIC_SPI 155 IRQ_TYPE_LEVEL_LOW>;
+			interrupts = <GIC_SPI 154 IRQ_TYPE_LEVEL_LOW>;
 
 			#mbox-cells = <2>;
 
@@ -577,8 +575,6 @@
 		auxadc: auxadc@11001000 {
 			compatible = "mediatek,mt6765-auxadc";
 			reg = <0 0x11001000 0 0x1000>;
-
-			interrupts = <GIC_SPI 76 IRQ_TYPE_EDGE_FALLING>;
 
 			clocks = <&infracfg CLK_IFR_AUXADC>;
 			clock-names = "main";
@@ -957,7 +953,7 @@
 		};
 
 		efuse: efuse@11c50000 {
-			compatible = "mediatek,efuse";
+			compatible = "mediatek,mt6765-efuse", "mediatek,efuse";
 			reg = <0 0x11c50000 0 0x10000>;
 			#address-cells = <1>;
 			#size-cells = <1>;
@@ -980,13 +976,10 @@
 		};
 
 		dsi_phy: dsi-phy@11c80000 {
-			compatible = "mediatek,mt6765-mipi-tx",
-				     "mediatek,mt8183-mipi-tx";
+			compatible = "mediatek,mt6765-mipi-tx";
 			reg = <0 0x11c80000 0 0x1000>;
 
 			clocks = <&apmixed CLK_APMIXED_MIPID0_26M>;
-
-			power-domains = <&spm MT6765_POWER_DOMAIN_DISP>;
 
 			#clock-cells = <0>;
 			clock-output-names = "dsi_mppll";
@@ -1034,10 +1027,9 @@
 			status = "disabled";
 		};
 
-		mmsys: clock-controller@14000000 {
+		mmsys: syscon@14000000 {
 			compatible = "mediatek,mt6765-mmsys", "syscon";
 			reg = <0 0x14000000 0 0x1000>;
-			interrupts = <GIC_SPI 227 IRQ_TYPE_LEVEL_LOW>;
 			#clock-cells = <1>;
 			#reset-cells = <1>;
 
@@ -1074,8 +1066,7 @@
 		};
 
 		smi_larb0: memory-controller@14003000 {
-			compatible = "mediatek,mt6765-smi-larb",
-						 "mediatek,mt8192-smi-larb";
+			compatible = "mediatek,mt6765-smi-larb";
 			reg = <0 0x14003000 0 0x1000>;
 
 			clocks = <&mmsys CLK_MM_SMI_LARB0>,
@@ -1089,8 +1080,7 @@
 		};
 
 		ovl0: ovl@1400b000 {
-			compatible = "mediatek,mt6765-disp-ovl",
-				     "mediatek,mt8192-disp-ovl";
+			compatible = "mediatek,mt6765-disp-ovl";
 			reg = <0 0x1400b000 0 0x1000>;
 
 			interrupts = <GIC_SPI 217 IRQ_TYPE_LEVEL_LOW>;
@@ -1105,8 +1095,7 @@
 		};
 
 		ovl_2l0: ovl@1400c000 {
-			compatible = "mediatek,mt6765-disp-ovl-2l",
-				     "mediatek,mt8192-disp-ovl-2l";
+			compatible = "mediatek,mt6765-disp-ovl-2l";
 			reg = <0 0x1400c000 0 0x1000>;
 
 			interrupts = <GIC_SPI 229 IRQ_TYPE_LEVEL_LOW>;
@@ -1120,9 +1109,8 @@
 			mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0xc000 0x1000>;
 		};
 
-		rdma0: dma-controller@1400d000 {
-			compatible = "mediatek,mt6765-disp-rdma",
-				     "mediatek,mt8183-disp-rdma";
+		rdma0: rdma@1400d000 {
+			compatible = "mediatek,mt6765-disp-rdma";
 			reg = <0 0x1400d000 0 0x1000>;
 
 			interrupts = <GIC_SPI 218 IRQ_TYPE_LEVEL_LOW>;
@@ -1223,8 +1211,7 @@
 		};
 
 		dsi: dsi@14014000 {
-			compatible = "mediatek,mt6765-dsi",
-				     "mediatek,mt8183-dsi";
+			compatible = "mediatek,mt6765-dsi";
 			reg = <0 0x14014000 0 0x1000>;
 
 			interrupts = <GIC_SPI 225 IRQ_TYPE_LEVEL_LOW>;
@@ -1254,8 +1241,7 @@
 		};
 
 		smi_larb2: memory-controller@15021000 {
-			compatible = "mediatek,mt6765-smi-larb",
-				     "mediatek,mt8192-smi-larb";
+			compatible = "mediatek,mt6765-smi-larb";
 			reg = <0 0x15021000 0 0x1000>;
 
 			clocks = <&mmsys CLK_MM_SMI_IMG>,
@@ -1275,8 +1261,7 @@
 		};
 
 		smi_larb1: memory-controller@17010000 {
-			compatible = "mediatek,mt6765-smi-larb",
-				     "mediatek,mt8192-smi-larb";
+			compatible = "mediatek,mt6765-smi-larb";
 			reg = <0 0x17010000 0 0x1000>;
 
 			clocks = <&vcodecsys CLK_VENC_SET0_LARB>,
@@ -1296,8 +1281,7 @@
 		};
 
 		smi_larb3: memory-controller@1a002000 {
-			compatible = "mediatek,mt6765-smi-larb",
-				     "mediatek,mt8192-smi-larb";
+			compatible = "mediatek,mt6765-smi-larb";
 			reg = <0 0x1a002000 0 0x1000>;
 
 			clocks = <&mmsys CLK_MM_SMI_CAM>,
