@@ -7,12 +7,15 @@
  *          Alexandre Mergnat <amergnat@baylibre.com>
  */
 
+#include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/io.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/dma-mapping.h>
 #include <linux/pm_runtime.h>
+#include <linux/regmap.h>
 #include <sound/soc.h>
 #include <sound/pcm_params.h>
 #include "mt6765-afe-common.h"
@@ -1927,6 +1930,92 @@ static int memif_specified_irqs[MT6765_AFE_MEMIF_NUM] = {
 	[MT6765_AFE_MEMIF_TDM_IN] = MT6765_AFE_IRQ10,
 };
 
+struct mt6765_afe_regmap_ctx {
+	void __iomem *base;
+	struct clk *intbus_clk;
+	struct clk *infra_clk;
+	struct clk *top_clk;
+};
+
+static int mt6765_afe_reg_clk_enable(struct mt6765_afe_regmap_ctx *ctx)
+{
+	int ret;
+
+	ret = clk_enable(ctx->intbus_clk);
+	if (ret)
+		return ret;
+
+	ret = clk_enable(ctx->infra_clk);
+	if (ret)
+		goto err_intbus;
+
+	ret = clk_enable(ctx->top_clk);
+	if (ret)
+		goto err_infra;
+
+	return 0;
+
+err_infra:
+	clk_disable(ctx->infra_clk);
+err_intbus:
+	clk_disable(ctx->intbus_clk);
+	return ret;
+}
+
+static void mt6765_afe_reg_clk_disable(struct mt6765_afe_regmap_ctx *ctx)
+{
+	clk_disable(ctx->top_clk);
+	clk_disable(ctx->infra_clk);
+	clk_disable(ctx->intbus_clk);
+}
+
+static int mt6765_afe_reg_read(void *context, unsigned int reg,
+			       unsigned int *val)
+{
+	struct mt6765_afe_regmap_ctx *ctx = context;
+	int ret;
+
+	ret = mt6765_afe_reg_clk_enable(ctx);
+	if (ret)
+		return ret;
+
+	*val = readl(ctx->base + reg);
+	mt6765_afe_reg_clk_disable(ctx);
+	return 0;
+}
+
+static int mt6765_afe_reg_write(void *context, unsigned int reg,
+				unsigned int val)
+{
+	struct mt6765_afe_regmap_ctx *ctx = context;
+	int ret;
+
+	ret = mt6765_afe_reg_clk_enable(ctx);
+	if (ret)
+		return ret;
+
+	writel(val, ctx->base + reg);
+	mt6765_afe_reg_clk_disable(ctx);
+	return 0;
+}
+
+static void mt6765_afe_regmap_unprepare(void *data)
+{
+	struct mt6765_afe_regmap_ctx *ctx = data;
+
+	clk_unprepare(ctx->top_clk);
+	clk_unprepare(ctx->infra_clk);
+	clk_unprepare(ctx->intbus_clk);
+}
+
+static const struct regmap_bus mt6765_afe_regmap_bus = {
+	.fast_io = true,
+	.reg_read = mt6765_afe_reg_read,
+	.reg_write = mt6765_afe_reg_write,
+	.reg_format_endian_default = REGMAP_ENDIAN_NATIVE,
+	.val_format_endian_default = REGMAP_ENDIAN_NATIVE,
+};
+
 static const struct regmap_config mt6765_afe_regmap_config = {
 	.reg_bits = 32,
 	.reg_stride = 4,
@@ -1934,6 +2023,49 @@ static const struct regmap_config mt6765_afe_regmap_config = {
 	.max_register = MAX_REGISTER,
 	.cache_type = REGCACHE_NONE,
 };
+
+static int mt6765_afe_init_regmap(struct platform_device *pdev,
+				  struct mtk_base_afe *afe)
+{
+	struct mt6765_afe_private *afe_priv = afe->platform_priv;
+	struct mt6765_afe_regmap_ctx *ctx;
+	int ret;
+
+	ctx = devm_kzalloc(&pdev->dev, sizeof(*ctx), GFP_KERNEL);
+	if (!ctx)
+		return -ENOMEM;
+
+	ctx->base = afe->base_addr;
+	ctx->intbus_clk = afe_priv->clocks[MT6765_CLK_INTBUS];
+	ctx->infra_clk = afe_priv->clocks[MT6765_CLK_INFRA];
+	ctx->top_clk = afe_priv->clocks[MT6765_CLK_TOP_AUD_SEL];
+
+	ret = clk_prepare(ctx->intbus_clk);
+	if (ret)
+		return ret;
+
+	ret = clk_prepare(ctx->infra_clk);
+	if (ret) {
+		clk_unprepare(ctx->intbus_clk);
+		return ret;
+	}
+
+	ret = clk_prepare(ctx->top_clk);
+	if (ret) {
+		clk_unprepare(ctx->infra_clk);
+		clk_unprepare(ctx->intbus_clk);
+		return ret;
+	}
+
+	ret = devm_add_action_or_reset(&pdev->dev,
+				       mt6765_afe_regmap_unprepare, ctx);
+	if (ret)
+		return ret;
+
+	afe->regmap = devm_regmap_init(&pdev->dev, &mt6765_afe_regmap_bus, ctx,
+				       &mt6765_afe_regmap_config);
+	return PTR_ERR_OR_ZERO(afe->regmap);
+}
 
 static irqreturn_t mt6765_afe_irq_handler(int irq, void *dev_id)
 {
@@ -2174,12 +2306,14 @@ static int mt6765_afe_pcm_dev_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(afe->dev, ret, "mt6765_afe_init_audio_clk fail\n");
 
-	/* The regmap gates top_audio_sel around each access; without it DAPM reads hit a gated bus and hang the SoC. */
-	afe->regmap = devm_regmap_init_mmio_clk(&pdev->dev, "top_audio_sel",
-						afe->base_addr,
-						&mt6765_afe_regmap_config);
-	if (IS_ERR(afe->regmap))
-		return PTR_ERR(afe->regmap);
+	/*
+	 * Gate intbus (audio interconnect), aud_infra (INFRA AXI/APB bridge),
+	 * and top_audio_sel around every MMIO access so idle DAPM/mixer reads
+	 * never trigger DEVAPC violations or hang an unclocked audio bus.
+	 */
+	ret = mt6765_afe_init_regmap(pdev, afe);
+	if (ret)
+		return ret;
 
 	/* memif % irq initialize*/
 	afe->memif_size = MT6765_AFE_MEMIF_NUM;
