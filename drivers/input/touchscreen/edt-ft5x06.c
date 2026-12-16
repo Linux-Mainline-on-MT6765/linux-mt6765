@@ -34,6 +34,8 @@
 
 #include <linux/unaligned.h>
 
+#include <drm/drm_panel.h>
+
 #define WORK_REGISTER_THRESHOLD		0x00
 #define WORK_REGISTER_REPORT_RATE	0x08
 #define WORK_REGISTER_GAIN		0x30
@@ -108,6 +110,9 @@ struct edt_reg_addr {
 struct edt_ft5x06_ts_data {
 	struct i2c_client *client;
 	struct input_dev *input;
+	struct drm_panel_follower panel_follower;
+	bool is_panel_follower;
+	bool panel_irq_enabled;
 	struct touchscreen_properties prop;
 	u16 num_x;
 	u16 num_y;
@@ -1113,6 +1118,37 @@ static void edt_ft5x06_disable_regulators(void *arg)
 	regulator_disable(data->iovcc);
 }
 
+static int edt_ft5x06_panel_prepared(struct drm_panel_follower *follower)
+{
+	struct edt_ft5x06_ts_data *tsdata =
+		container_of(follower, struct edt_ft5x06_ts_data, panel_follower);
+
+	if (!tsdata->panel_irq_enabled) {
+		enable_irq(tsdata->client->irq);
+		tsdata->panel_irq_enabled = true;
+	}
+
+	return 0;
+}
+
+static int edt_ft5x06_panel_unpreparing(struct drm_panel_follower *follower)
+{
+	struct edt_ft5x06_ts_data *tsdata =
+		container_of(follower, struct edt_ft5x06_ts_data, panel_follower);
+
+	if (tsdata->panel_irq_enabled) {
+		disable_irq(tsdata->client->irq);
+		tsdata->panel_irq_enabled = false;
+	}
+
+	return 0;
+}
+
+static const struct drm_panel_follower_funcs edt_ft5x06_panel_follower_funcs = {
+	.panel_prepared = edt_ft5x06_panel_prepared,
+	.panel_unpreparing = edt_ft5x06_panel_unpreparing,
+};
+
 static int edt_ft5x06_ts_probe(struct i2c_client *client)
 {
 	const struct i2c_device_id *id = i2c_client_get_device_id(client);
@@ -1249,6 +1285,13 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
 	tsdata->factory_mode = false;
 	i2c_set_clientdata(client, tsdata);
 
+	tsdata->is_panel_follower = drm_is_panel_follower(&client->dev);
+
+	if (tsdata->is_panel_follower && device_can_wakeup(&client->dev)) {
+		dev_warn(&client->dev, "Can't wakeup if following panel\n");
+		device_set_wakeup_capable(&client->dev, false);
+	}
+
 	error = edt_ft5x06_ts_identify(client, tsdata);
 	if (error) {
 		dev_err(&client->dev, "touchscreen probe failed\n");
@@ -1311,6 +1354,8 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
 	if (irq_flags == IRQF_TRIGGER_NONE)
 		irq_flags = IRQF_TRIGGER_FALLING;
 	irq_flags |= IRQF_ONESHOT;
+	if (tsdata->is_panel_follower)
+		irq_flags |= IRQF_NO_AUTOEN;
 
 	error = devm_request_threaded_irq(&client->dev, client->irq,
 					  NULL, edt_ft5x06_ts_isr, irq_flags,
@@ -1323,6 +1368,14 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
 	error = input_register_device(input);
 	if (error)
 		return error;
+
+	if (tsdata->is_panel_follower) {
+		tsdata->panel_follower.funcs = &edt_ft5x06_panel_follower_funcs;
+		error = devm_drm_panel_add_follower(&client->dev, &tsdata->panel_follower);
+		if (error)
+			return dev_err_probe(&client->dev, error,
+					     "failed to add panel follower\n");
+	}
 
 	edt_ft5x06_ts_prepare_debugfs(tsdata);
 
@@ -1348,6 +1401,9 @@ static int edt_ft5x06_ts_suspend(struct device *dev)
 	struct edt_ft5x06_ts_data *tsdata = i2c_get_clientdata(client);
 	struct gpio_desc *reset_gpio = tsdata->reset_gpio;
 	int ret;
+
+	if (tsdata->is_panel_follower)
+		return 0;
 
 	if (device_may_wakeup(dev))
 		return 0;
@@ -1390,6 +1446,9 @@ static int edt_ft5x06_ts_resume(struct device *dev)
 	struct i2c_client *client = to_i2c_client(dev);
 	struct edt_ft5x06_ts_data *tsdata = i2c_get_clientdata(client);
 	int ret = 0;
+
+	if (tsdata->is_panel_follower)
+		return 0;
 
 	if (device_may_wakeup(dev))
 		return 0;
