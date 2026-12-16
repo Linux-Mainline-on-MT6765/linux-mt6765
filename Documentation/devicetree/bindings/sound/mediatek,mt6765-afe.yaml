@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/mediatek,mt6765-afe.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6765 audio front end
+
+maintainers:
+  - Yassin D. <yassinrsocial@proton.me>
+
+properties:
+  compatible:
+    const: mediatek,mt6765-afe-pcm
+  reg:
+    minItems: 1
+    maxItems: 2
+  interrupts:
+    maxItems: 1
+  '#sound-dai-cells':
+    const: 0
+  clocks:
+    minItems: 1
+    maxItems: 24
+  clock-names:
+    minItems: 1
+    maxItems: 24
+    items:
+      enum:
+        - aud_afe
+        - aud_dac
+        - aud_dac_predis
+        - aud_adc
+        - aud_22m
+        - aud_apll_tuner
+        - aud_tml
+        - aud_i2s1_bclk
+        - aud_i2s2_bclk
+        - aud_i2s3_bclk
+        - aud_i2s4_bclk
+        - aud_infra
+        - aud_26m_bclk
+        - top_audio_sel
+        - top_audio_intbus_sel
+        - top_aud_1_sel
+        - top_aud_engen1_sel
+        - top_apll1
+        - top_apll1_d8
+        - apll12_div0
+        - apll12_div1
+        - apll12_div2
+        - apll12_div3
+        - clk26m
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - clocks
+  - clock-names
+
+additionalProperties: false
+...
