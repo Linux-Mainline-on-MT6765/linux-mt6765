@@ -189,6 +189,21 @@ static const struct drm_display_mode default_mode_ys = {
 	.height_mm   = 130,
 };
 
+static const struct drm_display_mode default_mode_blade3 = {
+	.hdisplay    = 720,
+	.hsync_start = 720 + 45,
+	.hsync_end   = 720 + 45 + 14,
+	.htotal	     = 720 + 45 + 14 + 25,
+	.vdisplay    = 1520,
+	.vsync_start = 1520 + 130,
+	.vsync_end   = 1520 + 130 + 8,
+	.vtotal	     = 1520 + 130 + 8 + 106,
+	.clock	     = 85096,
+	.flags	     = DRM_MODE_FLAG_NHSYNC | DRM_MODE_FLAG_NVSYNC,
+	.width_mm    = 68,
+	.height_mm   = 144,
+};
+
 static const u32 mantix_bus_formats[] = {
 	MEDIA_BUS_FMT_RGB888_1X24,
 };
@@ -306,6 +321,7 @@ static void mantix_remove(struct mipi_dsi_device *dsi)
 static const struct of_device_id mantix_of_match[] = {
 	{ .compatible = "mantix,mlaf057we51-x", .data = &default_mode_mantix },
 	{ .compatible = "ys,ys57pss36bh5gq", .data = &default_mode_ys },
+	{ .compatible = "myphone,blade3-ft8006p", .data = &default_mode_blade3 },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, mantix_of_match);
