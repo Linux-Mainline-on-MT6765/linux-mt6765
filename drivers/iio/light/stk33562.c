@@ -68,7 +68,8 @@
 #define STK33562_IT_MASK		GENMASK(3, 0)
 #define STK33562_LED_IRDR_MASK		GENMASK(7, 4)
 #define STK33562_INT_PS_MASK		GENMASK(2, 0)
-#define STK33562_INT_PS_MODE1		0x01	/* hysteresis threshold interrupt */
+/* EN_PS_INT=1, PS_NF_MODE=0 (NF in FLAG[0]), PS_INT_MODE=0 (NF change) */
+#define STK33562_INT_PS_MODE1		0x01
 #define STK33562_FLAG_PSINT		BIT(4)	/* write 0 to clear */
 #define STK33562_FLAG_NF		BIT(0)	/* 0 = near, 1 = far */
 
@@ -78,16 +79,16 @@
 
 /*
  * Light gain of the analogue front end, AGCTRL[3:2] (clear: [5:4], PS:
- * [1:0]): 2'b00 = x2, 2'b01 = x1. The power-on value 0x15 is x1 for all
- * three. 0x01 doubles light and clear and keeps PS at x1, as the vendor
- * firmware of the Sonoff NSPanel Pro does.
+ * [1:0]): 2'b00 = x2, 2'b01 = x1.  The power-on value 0x15 is x1 for all
+ * three.  Keep the reset x1 on light/clear so the 50 ms default reaches
+ * ~8.4 klux full scale instead of ~4.2 klux; PS stays at x1 either way.
  */
-#define STK33562_AGCTRL_VAL		0x01
-#define STK33562_AGCTRL_ALS_GAIN	2
+#define STK33562_AGCTRL_VAL		0x15
+#define STK33562_AGCTRL_ALS_GAIN	1
 
 /*
- * Defaults: ALS x1 / 50 ms (effective x2 with AGCTRL, matching the
- * sensitivity of the vendor reference 0x11), PS x8 / 768 us
+ * Defaults: ALS x1 / 50 ms (effective x1, ~0.1275 lux/count through a
+ * 98 % window, 65535 counts = ~8.4 klux), PS x8 / 768 us
  */
 #define STK33562_ALS_GAIN_DEF		0
 #define STK33562_ALS_IT_DEF		1

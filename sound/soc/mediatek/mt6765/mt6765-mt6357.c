@@ -273,6 +273,7 @@ static const struct snd_soc_dapm_widget mt6765_mt6357_tb_widgets[] = {
 	SND_SOC_DAPM_SPK("Speaker", NULL),
 	SND_SOC_DAPM_SPK("Ext Spk", mt6765_mt6357_ext_spk_event),
 	SND_SOC_DAPM_HP("Headphone", NULL),
+	SND_SOC_DAPM_OUTPUT("Earpiece"),
 };
 
 static const struct snd_soc_dapm_route mt6765_mt6357_tb_routes[] = {
@@ -280,6 +281,7 @@ static const struct snd_soc_dapm_route mt6765_mt6357_tb_routes[] = {
 	{"DMIC In", NULL, "MICBIAS0"},
 	{"Ext Spk", NULL, "Headphones"},
 	{"Headphone", NULL, "Headphones"},
+	{"Earpiece", NULL, "Hansdet"},
 };
 
 static int mt6765_mt6357_int_adda_init(struct snd_soc_pcm_runtime *rtd)

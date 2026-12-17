@@ -1095,12 +1095,21 @@
 	 * i2c_num 0).  ak8975 requires both "vdd" and "vid" supplies; the
 	 * stock overlay has none, so use always-on PMIC LDOs as placeholders
 	 * like the ALS/PS node above.
+	 *
+	 * Mount matrix from vendor 206A1 msensor_1 direction = <2>
+	 * (dtbo_00; the other project overlays use 0/3).  MediaTek's 8-way
+	 * table (hwmsen_get_convert) maps direction 2 to
+	 * sign {-1,-1,1}, map {0,1,2}, i.e. sensor -> device = (-x,-y,z),
+	 * a 180 degree rotation about Z.
 	 */
 	magnetometer@c {
 		compatible = "asahi-kasei,ak09918", "asahi-kasei,ak09912";
 		reg = <0x0c>;
 		vdd-supply = <&mt6357_vio28_reg>;
 		vid-supply = <&mt6357_vio18_reg>;
+		mount-matrix = "-1", "0", "0",
+			       "0", "-1", "0",
+			       "0", "0", "1";
 		status = "okay";
 	};
 };
@@ -1111,6 +1120,60 @@
 	pinctrl-0 = <&i2c2_pins>;
 	clock-frequency = <100000>;
 	status = "okay";
+
+	/*
+	 * Rear main camera: OmniVision OV13B10 on CSI2 (4-lane).
+	 * The vendor DT node is camera_main@1a (placeholder), but its
+	 * sensor driver uses I2C write id 0x6c -> 7-bit address 0x36.
+	 */
+	rear_camera: camera-sensor@36 {
+		compatible = "ovti,ov13b10";
+		reg = <0x36>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam0_mclk_pins>, <&cam1_avdd_pins>;
+		clocks = <&topckgen CLK_TOP_CAMTG_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_USB20_192M_D8>;
+		dovdd-supply = <&mt6357_vcamio_reg>;
+		dvdd-supply = <&mt6357_vcamd_reg>;
+		avdd-supply = <&mt6357_vcama_reg>;
+		reset-gpios = <&pio 101 GPIO_ACTIVE_LOW>;
+
+		port {
+			rear_camera_out: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <560000000>;
+				remote-endpoint = <&seninf5_csi2_in>;
+			};
+		};
+	};
+};
+
+/*
+ * NFC: NXP NQ310 (NCI) on i2c3@0x28.  Stock 206A1 overlay uses
+ * "nxp,pn544" with nxp,pn544-irq GPIO97, nxp,pn544-ven GPIO98 and
+ * nxp,pn544-fw-dwnld GPIO170 (all flags 0 = active high); the vendor
+ * nq330 driver enables VEN high, FW_DWNLD high for download mode and
+ * requests the IRQ as level-high.  Stock i2c3 runs at the MTK default
+ * 100 kHz (no clock-frequency property in the vendor node).
+ */
+&i2c3 {
+	status = "okay";
+	clock-frequency = <100000>;
+	mediatek,ch-offset = <0x100>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c3_pins>;
+
+	nfc@28 {
+		compatible = "nxp,nq310", "nxp,nxp-nci-i2c";
+		reg = <0x28>;
+		interrupt-parent = <&pio>;
+		interrupts = <97 IRQ_TYPE_LEVEL_HIGH>;
+		enable-gpios = <&pio 98 GPIO_ACTIVE_HIGH>;
+		firmware-gpios = <&pio 170 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&nfc_pins>;
+	};
 };
 
 &i2c4 {
@@ -1134,6 +1197,7 @@
 		dvdd-supply = <&mt6357_vcamd_reg>;
 		avdd-supply = <&mt6357_vcama_reg>;
 		reset-gpios = <&pio 102 GPIO_ACTIVE_LOW>;
+		pwdn-gpios = <&pio 167 GPIO_ACTIVE_LOW>;
 
 		port {
 			front_camera_out: endpoint {
@@ -1546,7 +1610,8 @@
 		pins-eint {
 			pinmux = <PINMUX_GPIO9__FUNC_GPIO9>;
 			input-enable;
-			bias-disable;
+			input-schmitt-enable;
+			bias-pull-up;
 		};
 	};
 
@@ -1682,6 +1747,13 @@
 		};
 	};
 
+	/* Rear camera MCLK (CMMCLK0). */
+	cam0_mclk_pins: cam0-mclk-pins {
+		pins {
+			pinmux = <PINMUX_GPIO99__FUNC_CMMCLK0>;
+		};
+	};
+
 	/* Front camera MCLK (CMMCLK1). */
 	cam1_mclk_pins: cam1-mclk-pins {
 		pins {
@@ -1689,7 +1761,7 @@
 		};
 	};
 
-	/* Front camera AVDD load switch (vendor cam1_vcama) and MIPI switch. */
+	/* Camera AVDD load switch (vendor vcama, shared front/rear). */
 	cam1_avdd_pins: cam1-avdd-pins {
 		pins {
 			pinmux = <PINMUX_GPIO175__FUNC_GPIO175>;
@@ -1755,6 +1827,62 @@
 			pinmux = <PINMUX_GPIO22__FUNC_SPI3_CSB>,
 				 <PINMUX_GPIO23__FUNC_SPI3_MO>,
 				 <PINMUX_GPIO24__FUNC_SPI3_CLK>;
+		};
+	};
+
+	/* Fingerprint sensor on SPI1 (stock 206A1: pins_cmd_dat SPI1_A). */
+	rmx_fp_spi1_pins: rmx-fp-spi1-pins {
+		pins-cs {
+			pinmux = <PINMUX_GPIO26__FUNC_SPI1_A_CSB>;
+			bias-pull-up;
+		};
+
+		pins-clk {
+			pinmux = <PINMUX_GPIO28__FUNC_SPI1_A_CLK>;
+			bias-pull-down;
+		};
+
+		pins-mi {
+			pinmux = <PINMUX_GPIO25__FUNC_SPI1_A_MI>;
+			bias-pull-down;
+			input-enable;
+		};
+
+		pins-mo {
+			pinmux = <PINMUX_GPIO27__FUNC_SPI1_A_MO>;
+			bias-pull-down;
+		};
+	};
+
+	/* Fingerprint reset GPIO7 (stock fingerfp_rst_low / silead rst-low). */
+	rmx_fp_rst_low: rmx-fp-rst-low {
+		pins {
+			pinmux = <PINMUX_GPIO7__FUNC_GPIO7>;
+			output-low;
+		};
+	};
+
+	rmx_fp_rst_high: rmx-fp-rst-high {
+		pins {
+			pinmux = <PINMUX_GPIO7__FUNC_GPIO7>;
+			output-high;
+		};
+	};
+
+	/* Chip-ID strap on GPIO166: up/down read 1/0=E520, 0/0=GSL6150, 1/1=IC7332. */
+	rmx_fp_id_up: rmx-fp-id-up {
+		pins {
+			pinmux = <PINMUX_GPIO166__FUNC_GPIO166>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	rmx_fp_id_down: rmx-fp-id-down {
+		pins {
+			pinmux = <PINMUX_GPIO166__FUNC_GPIO166>;
+			bias-pull-down;
+			input-enable;
 		};
 	};
 };
@@ -1938,13 +2066,15 @@
 		mediatek,platform = <&afe>;
 		mediatek,audio-codec = <&mt6357_snd>;
 		aux-devs = <&sia8101>;
+		/* GPIO9 is the MT6357 ACCDET EINT line (vendor accdet_pins). */
+		hp-det-gpios = <&pio 9 GPIO_ACTIVE_HIGH>;
 		audio-routing = "Headphone", "Headphones",
 				"Earpiece", "Hansdet",
 				"Speaker", "Speaker Amp SPKR",
 				"Speaker Amp IN", "2ND I2S Playback";
 		pinctrl-names = "default", "miso_off", "miso_on",
 				"mosi_off", "mosi_on";
-		pinctrl-0 = <&aud_default_pins>;
+		pinctrl-0 = <&aud_default_pins>, <&accdet_pins>;
 		pinctrl-1 = <&aud_miso_off_pins>;
 		pinctrl-2 = <&aud_miso_on_pins>;
 		pinctrl-3 = <&aud_mosi_off_pins>;
@@ -1978,6 +2108,34 @@
 		gpio = <&pio 151 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		regulator-boot-on;
+	};
+};
+
+/*
+ * Fingerprint sensor on SPI1 (CS0), mode 0 at 8 MHz: stock 206A1 has
+ * egis_spi@0 "mediatek,fingerspi-fp", spi-irq 122, reset GPIO7 and the
+ * oplus_fp_common ID strap on GPIO166.  One strap selects among three
+ * TEE-driven parts; the rail is MT6357 VMCH at 3.3 V (stock pmic_disable /
+ * vmch_enable), shared with the SD slot.  The IRQ (GPIO5 on stock) and the
+ * real SPI protocol are not wired up yet.
+ */
+&spi1 {
+	status = "okay";
+	mediatek,pad-select = <0>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&rmx_fp_spi1_pins>;
+
+	fingerprint@0 {
+		compatible = "realme,rmx2180-fp";
+		reg = <0>;
+		spi-max-frequency = <8000000>;
+		pinctrl-names = "id-up", "id-down", "rst-low", "rst-high";
+		pinctrl-0 = <&rmx_fp_id_up>;
+		pinctrl-1 = <&rmx_fp_id_down>;
+		pinctrl-2 = <&rmx_fp_rst_low>;
+		pinctrl-3 = <&rmx_fp_rst_high>;
+		id-gpios = <&pio 166 GPIO_ACTIVE_HIGH>;
+		vmch-supply = <&mt6357_vmch_reg>;
 	};
 };
 
@@ -2049,10 +2207,27 @@
 };
 
 /*
- * Display stays on the M4U like before the camera work: the DRM fbdev
- * buffers are translated by the display IOMMU domain (larb0). Only CAMSV
- * below is kept off the IOMMU, so it never installs a competing domain.
+ * Display and CAMSV both stay on physical DMA (no iommus): the MT6765
+ * M4U is a single shared bank, and the DRM fbdev buffer lives at the
+ * bootloader framebuffer physical address (0x7ba10000) which is not
+ * mapped in an IOMMU domain. Attaching larb0 makes OVL/RDMA fault on it
+ * (black screen); keeping CAMSV off avoids installing a competing domain.
  */
+&ovl0 {
+	/delete-property/ iommus;
+};
+
+&ovl_2l0 {
+	/delete-property/ iommus;
+};
+
+&rdma0 {
+	/delete-property/ iommus;
+};
+
+&wdma0 {
+	/delete-property/ iommus;
+};
 
 /* ---- Camera: MIPI CSI-2 -> SENINF -> CAMSV raw bypass ---- */
 &camsys {
@@ -2079,9 +2254,8 @@
 
 &camsv1 {
 	/*
-	 * Keep CAMSV on physical DMA (no iommus): MT6765 has a single M4U
-	 * bank already owned by the display IOMMU domain. Sharing it would
-	 * leave one of the two domains without its page table.
+	 * Keep CAMSV on physical DMA (no iommus); see the display block
+	 * above for why this M4U cannot be shared with larb0.
 	 */
 	/delete-property/ iommus;
 	status = "okay";
@@ -2100,9 +2274,29 @@
 	};
 };
 
+&camsv3 {
+	/delete-property/ iommus;
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+
+			camsv3_endpoint: endpoint {
+				remote-endpoint = <&seninf_camsv3_endpoint>;
+			};
+		};
+	};
+};
+
 /*
  * GC5035 sits on CSI0 (SENINF1) with the clock lane on CSI0A_L2 and the
- * two data lanes on physical lanes <1 3>. SENINF MUX0 (port 4) feeds CAMSV1.
+ * two data lanes on physical lanes <1 3>. OV13B10 sits on CSI2 (SENINF5)
+ * with clock lane 2 and data lanes <1 3 0 4>. SENINF MUX0/1 (ports 4/5)
+ * feed CAMSV1/CAMSV3.
  */
 &seninf {
 	status = "okay";
@@ -2127,6 +2321,12 @@
 
 		port@2 {
 			reg = <2>;
+
+			seninf5_csi2_in: endpoint {
+				clock-lanes = <2>;
+				data-lanes = <1 3 0 4>;
+				remote-endpoint = <&rear_camera_out>;
+			};
 		};
 
 		port@3 {
@@ -2143,6 +2343,10 @@
 
 		port@5 {
 			reg = <5>;
+
+			seninf_camsv3_endpoint: endpoint {
+				remote-endpoint = <&camsv3_endpoint>;
+			};
 		};
 
 		port@6 {

@@ -1023,4 +1023,19 @@ config INPUT_STPMIC1_ONKEY
 	  To compile this driver as a module, choose M here: the
 	  module will be called stpmic1_onkey.
 
+config INPUT_RMX2180_FP
+	tristate "Realme C15 (RMX2180) fingerprint identification probe"
+	depends on SPI
+	depends on PINCTRL
+	depends on OF
+	help
+	  Enables the 3.3 V VMCH rail and reset for the SPI1 fingerprint
+	  sensor on the Realme C15 (RMX2180), reads the GPIO166 chip-ID
+	  strap (Egis E520 / Silead GSL6150 / ChipOne IC7332) and exposes
+	  the result in sysfs.  The actual sensor protocol is TEE-owned in
+	  stock firmware and is not implemented here.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called rmx2180-fp.
+
 endif
