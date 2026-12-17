@@ -299,7 +299,7 @@ static int mt6765_dai_set_config(struct mtk_base_afe *afe,
 			val |= i2s_data->config_val_in;
 	} else {
 		reg_off = i2s_data->reg_off_out;
-		val |= i2s_data->config_val_in;
+		val |= i2s_data->config_val_out;
 	}
 
 	/* 1:bck=32lrck(16bit) or bck=64lrck(32bit) 0:fix bck=64lrck */
