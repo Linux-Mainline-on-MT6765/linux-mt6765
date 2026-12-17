@@ -9,6 +9,7 @@
  * Some code borrowed from drivers/extcon/extcon-usb-gpio.c
  */
 
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/gpio/consumer.h>
 #include <linux/interrupt.h>
@@ -89,8 +90,8 @@ static void usb_conn_detect_cable(struct work_struct *work)
 	else
 		role = USB_ROLE_NONE;
 
-	dev_dbg(info->dev, "role %s -> %s, gpios: id %d, vbus %d\n",
-		usb_role_string(info->last_role), usb_role_string(role), id, vbus);
+	dev_info(info->dev, "role %s -> %s, gpios: id %d, vbus %d\n",
+		 usb_role_string(info->last_role), usb_role_string(role), id, vbus);
 
 	if (!info->initial_detection && info->last_role == role) {
 		dev_warn(info->dev, "repeated role: %s\n", usb_role_string(role));
@@ -102,15 +103,22 @@ static void usb_conn_detect_cable(struct work_struct *work)
 	if (info->last_role == USB_ROLE_HOST && info->vbus)
 		regulator_disable(info->vbus);
 
-	ret = usb_role_switch_set_role(info->role_sw, role);
-	if (ret)
-		dev_err(info->dev, "failed to set role: %d\n", ret);
-
+	/*
+	 * Bring up VBUS before the controller switches to host mode, otherwise
+	 * the MUSB host session starts with VBUS off, fails to leave B-device
+	 * mode, and the latched HOST role is never retried on a re-plug.
+	 * The bq25890 boost regulator needs a few ms to settle.
+	 */
 	if (role == USB_ROLE_HOST && info->vbus) {
 		ret = regulator_enable(info->vbus);
 		if (ret)
 			dev_err(info->dev, "enable vbus regulator failed\n");
+		msleep(20);
 	}
+
+	ret = usb_role_switch_set_role(info->role_sw, role);
+	if (ret)
+		dev_err(info->dev, "failed to set role: %d\n", ret);
 
 	info->last_role = role;
 

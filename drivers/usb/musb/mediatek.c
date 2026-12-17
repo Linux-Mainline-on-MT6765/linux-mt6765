@@ -328,8 +328,11 @@ static void mtk_musb_host_session_start(struct mtk_glue *glue)
 		dev_dbg(glue->dev, "host start try=%d: DEVCTL=%02x state=%s\n",
 			try, devctl, musb_otg_state_string(musb));
 		if (!(devctl & MUSB_DEVCTL_BDEVICE))
-			break;
+			return;
 	}
+
+	dev_warn(glue->dev, "host session failed to start (DEVCTL=%02x)\n",
+		 devctl);
 }
 
 static void mtk_musb_device_session_start(struct mtk_glue *glue, bool lock_musb)
