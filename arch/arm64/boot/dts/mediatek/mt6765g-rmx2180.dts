@@ -1112,6 +1112,32 @@
 	status = "okay";
 };
 
+/*
+ * NFC: NXP NQ310 (NCI) on i2c3@0x28.  Stock 206A1 overlay uses
+ * "nxp,pn544" with nxp,pn544-irq GPIO97, nxp,pn544-ven GPIO98 and
+ * nxp,pn544-fw-dwnld GPIO170 (all flags 0 = active high); the vendor
+ * nq330 driver enables VEN high, FW_DWNLD high for download mode and
+ * requests the IRQ as level-high.  Stock i2c3 runs at the MTK default
+ * 100 kHz (no clock-frequency property in the vendor node).
+ */
+&i2c3 {
+	status = "okay";
+	clock-frequency = <100000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c3_pins>;
+
+	nfc@28 {
+		compatible = "nxp,nq310", "nxp,nxp-nci-i2c";
+		reg = <0x28>;
+		interrupt-parent = <&pio>;
+		interrupts = <97 IRQ_TYPE_LEVEL_HIGH>;
+		enable-gpios = <&pio 98 GPIO_ACTIVE_HIGH>;
+		firmware-gpios = <&pio 170 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&nfc_pins>;
+	};
+};
+
 &i2c4 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&i2c4_pins>;
@@ -1249,6 +1275,11 @@
 			linux,keycodes = <KEY_VOLUMEUP>;
 			/delete-property/ wakeup-source;
 		};
+	};
+
+	rtc {
+		/* MT6357 counts years from 1968; rtc-mt6397 needs this for its year offset. */
+		start-year = <1968>;
 	};
 
 	mt6357_snd: sound-codec {
@@ -1638,6 +1669,35 @@
 		};
 	};
 
+	i2c3_pins: i2c3-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO50__FUNC_SCL3>,
+				 <PINMUX_GPIO51__FUNC_SDA3>;
+			input-enable;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_10>;
+		};
+	};
+
+	nfc_pins: nfc-pins {
+		pins-irq {
+			pinmux = <PINMUX_GPIO97__FUNC_GPIO97>;
+			input-enable;
+			bias-pull-up;
+		};
+
+		pins-ven {
+			pinmux = <PINMUX_GPIO98__FUNC_GPIO98>;
+			output-low;
+			bias-disable;
+		};
+
+		pins-fw {
+			pinmux = <PINMUX_GPIO170__FUNC_GPIO170>;
+			output-low;
+			bias-disable;
+		};
+	};
+
 	i2c4_pins: i2c4-pins {
 		pins-bus {
 			pinmux = <PINMUX_GPIO105__FUNC_SCL4>,
@@ -1743,6 +1803,7 @@
 };
 
 &mmc1 {
+	reg = <0 0x11240000 0 0x1000>, <0 0x11c90000 0 0x1000>;
 	status = "okay";
 	pinctrl-names = "default", "state_uhs";
 	pinctrl-0 = <&mmc1_default_pins>;
@@ -1750,6 +1811,7 @@
 	bus-width = <4>;
 	cap-sd-highspeed;
 	cd-gpios = <&pio 1 0>;
+	disable-wp;
 	max-frequency = <200000000>;
 	no-mmc;
 	no-sdio;

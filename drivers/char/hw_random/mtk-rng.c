@@ -41,11 +41,13 @@
 #define MTK_SIP_KERNEL_GET_RND		MTK_SIP_SMC_CMD(0x550)
 
 /*
- * Older MediaTek TF-A releases (for example MT6765) expose the TRNG through a
- * legacy SMC call that requires a magic value and returns four 32-bit words of
- * entropy per invocation.
+ * Older MediaTek TF-A releases (for example MT6765) expose the TRNG through
+ * SIP function 0x26A (the vendor kernel's MTK_SIP_KERNEL_GET_RND): x1 takes a
+ * magic value and four 32-bit entropy words are returned in x0..x3.
+ * Function 0x550 is the newer ABI used on MT798x (x0 is a status word, x1
+ * holds a single word). Note 0x206 is MTK_SIP_KERNEL_CCCI_GET_INFO, not TRNG.
  */
-#define MTK_SIP_KERNEL_GET_RND_LEGACY	0xc2000206
+#define MTK_SIP_KERNEL_GET_RND_LEGACY	MTK_SIP_SMC_CMD(0x26A)
 #define MTK_TRNG_MAGIC			0x74726e67
 
 #define to_mtk_rng(p)	container_of(p, struct mtk_rng, rng)
@@ -157,7 +159,8 @@ static int mtk_rng_read_smc_legacy(struct hwrng *rng, void *buf, size_t max,
 			      0, 0, 0, 0, 0, 0, &res);
 
 		/* SMCCC_RET_NOT_SUPPORTED leaves the result registers empty. */
-		if (res.a0 == ~0ULL && !res.a1 && !res.a2 && !res.a3)
+		if ((res.a0 == ~0ULL || res.a0 == 0xffffffffULL) &&
+		    !res.a1 && !res.a2 && !res.a3)
 			break;
 
 		words[0] = res.a0;
