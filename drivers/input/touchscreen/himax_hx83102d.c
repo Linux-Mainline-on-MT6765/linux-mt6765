@@ -6,6 +6,7 @@
 #include <linux/input/mt.h>
 #include <linux/input/touchscreen.h>
 #include <linux/interrupt.h>
+#include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/property.h>
@@ -24,6 +25,13 @@
 #define HX_RELOAD_STATUS0	0x10007f00
 #define HX_RELOAD_STATUS1	0x100072c0
 
+/* A silent MCU reports all-zero frames; re-init it after ~4 s of zeros.
+ * HX_RECOVER_MIN_INTERVAL (~8 s) spaces attempts out, and healthy data
+ * refills the recovery budget. */
+#define HX_ZERO_RECOVER_FRAMES	250
+#define HX_RECOVER_MAX		3
+#define HX_RECOVER_MIN_INTERVAL	(8 * HZ)
+
 #define HX_MODE_SWITCH		0x10007294
 #define HX_MODE_SWITCH_OFF	0xC30C
 
@@ -39,6 +47,7 @@ struct hx_ts {
 	unsigned int spi_errors;
 	unsigned int data_logged;
 	unsigned int multi_logged;
+	unsigned long last_recovery;
 	bool touch_down;
 	u8 wbuf[16];
 	u8 tx[HX_CHUNK + 6];
@@ -738,6 +747,38 @@ err:
 	return ret;
 }
 
+/*
+ * Bounded, rate-limited MCU re-init.  Recovery budget is refilled whenever a
+ * healthy report arrives, and the minimum interval keeps idle/repeated faults
+ * from re-downloading firmware in a loop.
+ */
+static void hx_recover(struct hx_ts *ts, const char *why, unsigned int frames)
+{
+	unsigned int attempt;
+	int ret;
+
+	if (ts->recoveries >= HX_RECOVER_MAX)
+		return;
+	if (ts->last_recovery &&
+	    time_before(jiffies, ts->last_recovery + HX_RECOVER_MIN_INTERVAL))
+		return;
+
+	attempt = ++ts->recoveries;
+	ts->last_recovery = jiffies;
+	pr_info("hx83102d: recovery %u/%u (%s, %u frames)\n", attempt,
+		HX_RECOVER_MAX, why, frames);
+	if (ts->touch_down) {
+		ts->touch_down = false;
+		input_mt_sync_frame(ts->input);
+		input_sync(ts->input);
+	}
+	ret = hx_boot(ts);
+	if (ret)
+		pr_warn("hx83102d: recovery failed %d\n", ret);
+	ts->zero_frames = 0;
+	ts->spi_errors = 0;
+}
+
 static int hx_read_frame(struct hx_ts *ts, u8 *frame)
 {
 	u8 cmd = 0;
@@ -749,9 +790,12 @@ static int hx_read_frame(struct hx_ts *ts, u8 *frame)
 		ret = hx_bus_write(ts, 0x11, &cmd, 1);
 	if (!ret)
 		ret = hx_bus_read(ts, 0x30, frame, 56);
+	/* Do not re-enable the report gate after a failed read: a wedged
+	 * controller would just stall for a second timeout. */
+	if (ret)
+		return ret;
 	cmd = 1;
-	hx_bus_write(ts, 0x11, &cmd, 1);
-	return ret;
+	return hx_bus_write(ts, 0x11, &cmd, 1);
 }
 
 static void hx_log_frame(const u8 *frame, unsigned int count)
@@ -793,14 +837,10 @@ static irqreturn_t hx_irq(int irq, void *arg)
 			input_mt_sync_frame(ts->input);
 			input_sync(ts->input);
 		}
-		if (ts->spi_errors >= 20 && ts->recoveries < 3) {
-			ts->recoveries++;
-			pr_info("hx83102d: %u SPI errors, recovering MCU (attempt %u)\n",
-				ts->spi_errors, ts->recoveries);
-			hx_boot(ts);
-			ts->zero_frames = 0;
-			ts->spi_errors = 0;
-		}
+		/* A timed-out SPI transfer means the controller stalled, not
+		 * the MCU: hx_boot() needs the same bus and cannot help. */
+		if (ts->spi_errors >= 20 && ret != -ETIMEDOUT)
+			hx_recover(ts, "SPI errors", ts->spi_errors);
 		return IRQ_HANDLED;
 	}
 	ts->spi_errors = 0;
@@ -813,13 +853,9 @@ static irqreturn_t hx_irq(int irq, void *arg)
 	if (!sum || (sum & 0xff)) {
 		if (!sum) {
 			ts->zero_frames++;
-			if (ts->recoveries < 3 && ts->zero_frames >= 250) {
-				ts->recoveries++;
-				pr_info("hx83102d: recovering MCU after %u zero frames\n",
-					ts->zero_frames);
-				hx_boot(ts);
-				ts->zero_frames = 0;
-			}
+			if (ts->zero_frames >= HX_ZERO_RECOVER_FRAMES)
+				hx_recover(ts, "MCU silent",
+					   ts->zero_frames);
 		}
 		if (ts->touch_down) {
 			ts->touch_down = false;
@@ -832,6 +868,8 @@ static irqreturn_t hx_irq(int irq, void *arg)
 		pr_info("hx83102d: data resumed after %u zero frames\n",
 			ts->zero_frames);
 	ts->zero_frames = 0;
+	/* Healthy data proves the MCU is alive: refill the recovery budget. */
+	ts->recoveries = 0;
 
 	count = frame[52] == 0xff ? 0 : frame[52] & 0x0f;
 	if (count > HX_POINTS)
@@ -869,11 +907,11 @@ static irqreturn_t hx_irq(int irq, void *arg)
 static void hx_poll(struct work_struct *work)
 {
 	struct hx_ts *ts = container_of(to_delayed_work(work), struct hx_ts, poll);
-	unsigned int delay = 8;
+	unsigned int delay = 16;
 
 	hx_irq(0, ts);
 	/* If the MCU/SPI is unresponsive, back off instead of hammering the
-	 * bus with 8 ms timeouts (log storm + busy workqueue). */
+	 * bus with 16 ms timeouts (log storm + busy workqueue). */
 	if (ts->spi_errors)
 		delay = ts->spi_errors >= 5 ? 1000 : 100;
 	schedule_delayed_work(&ts->poll, msecs_to_jiffies(delay));
@@ -930,7 +968,7 @@ static int hx_probe(struct spi_device *spi)
 	ret = devm_add_action_or_reset(dev, hx_cancel_poll, ts);
 	if (ret)
 		return ret;
-	schedule_delayed_work(&ts->poll, msecs_to_jiffies(8));
+	schedule_delayed_work(&ts->poll, msecs_to_jiffies(16));
 	return 0;
 }
 
@@ -952,7 +990,10 @@ static int hx_resume(struct device *dev)
 
 	if (!ret) {
 		ts->zero_frames = 0;
-		schedule_delayed_work(&ts->poll, msecs_to_jiffies(8));
+		ts->recoveries = 0;
+		ts->spi_errors = 0;
+		ts->last_recovery = 0;
+		schedule_delayed_work(&ts->poll, msecs_to_jiffies(16));
 	}
 	return ret;
 }
