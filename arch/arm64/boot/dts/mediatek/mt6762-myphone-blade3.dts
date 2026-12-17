@@ -764,11 +764,11 @@
 		};
 	};
 
-	touch_rst_hog: tp-rstn-hog {
-		gpio-hog;
-		gpios = <174 GPIO_ACTIVE_HIGH>;
-		output-high;
-		line-name = "tp-rstn";
+	panel_pins: panel-pins {
+		pins-rst {
+			pinmux = <PINMUX_GPIO45__FUNC_GPIO45>;
+			output-high;
+		};
 	};
 	usb_pins: usb-pins {
 		id-pins {
@@ -815,6 +815,64 @@
 	status = "disabled";
 };
 
+
+&dsi_phy {
+	status = "okay";
+};
+
+&rdma0 {
+	port {
+		rdma0_out: endpoint {
+			remote-endpoint = <&dsi_in>;
+		};
+	};
+};
+
+&dsi {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	vcc-supply = <&mt6357_vio18_reg>;
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			dsi_in: endpoint {
+				remote-endpoint = <&rdma0_out>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+			dsi_out: endpoint {
+				remote-endpoint = <&panel_in>;
+			};
+		};
+	};
+
+	panel: panel@0 {
+		compatible = "myphone,blade3-ft8006p";
+		reg = <0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&panel_pins>;
+		avdd-supply = <&mt6370_dsvpos_reg>;
+		avee-supply = <&mt6370_dsvneg_reg>;
+		vddi-supply = <&mt6357_vio18_reg>;
+		reset-gpios = <&pio 45 GPIO_ACTIVE_LOW>;
+		mantix,tp-rstn-gpios = <&pio 174 GPIO_ACTIVE_LOW>;
+		backlight = <&mt6370_backlight>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&dsi_out>;
+			};
+		};
+	};
+};
 
 &tb_gpu {
 	status = "okay";

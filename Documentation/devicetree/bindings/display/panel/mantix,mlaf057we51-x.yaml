@@ -21,6 +21,7 @@ properties:
     enum:
       - mantix,mlaf057we51-x
       - ys,ys57pss36bh5gq
+      - myphone,blade3-ft8006p
 
   reg:
     maxItems: 1
