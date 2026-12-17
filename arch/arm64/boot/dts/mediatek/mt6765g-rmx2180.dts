@@ -2120,7 +2120,8 @@
  * real SPI protocol are not wired up yet.
  */
 &spi1 {
-	status = "okay";
+	/* Disabled for now: fingerprint probe is parked (TEE-only protocol). */
+	status = "disabled";
 	mediatek,pad-select = <0>;
 	pinctrl-names = "default";
 	pinctrl-0 = <&rmx_fp_spi1_pins>;
