@@ -464,16 +464,12 @@
 				regulator-name = "mt6370-dsv-vpos";
 				regulator-min-microvolt = <4000000>;
 				regulator-max-microvolt = <6000000>;
-				regulator-boot-on;
-				regulator-always-on;
 			};
 
 			mt6370_dsvneg_reg: dsvneg {
 				regulator-name = "mt6370-dsv-vneg";
 				regulator-min-microvolt = <4000000>;
 				regulator-max-microvolt = <6000000>;
-				regulator-boot-on;
-				regulator-always-on;
 			};
 
 			mt6370_vibldo_reg: vibldo {
