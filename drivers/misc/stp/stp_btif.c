@@ -134,6 +134,7 @@ struct stp_btif {
 	struct btif_dma rx;
 
 	struct mutex tx_lock;
+	struct mutex rx_lock;
 	u8 tx_frame[STP_HDR_SIZE + STP_MAX_PAYLOAD + STP_TRAILER_SIZE];
 	u8 txseq;
 	u8 txack;
@@ -474,6 +475,12 @@ static void stp_btif_rx_drain(struct stp_btif *b)
 {
 	int pass;
 
+	mutex_lock(&b->rx_lock);
+	if (!READ_ONCE(b->open)) {
+		mutex_unlock(&b->rx_lock);
+		return;
+	}
+
 	for (pass = 0; pass < 16; pass++) {
 		u32 valid = readl(b->rx.base + DMA_VFF_VALID_SIZE);
 		u32 rpt, tail, chunk, i;
@@ -497,6 +504,7 @@ static void stp_btif_rx_drain(struct stp_btif *b)
 		}
 		writel(rpt | b->rx.wrap, b->rx.base + DMA_VFF_RPT);
 	}
+	mutex_unlock(&b->rx_lock);
 }
 
 static irqreturn_t stp_btif_rx_irq(int irq, void *dev_id)
@@ -810,6 +818,7 @@ static int stp_btif_probe(struct platform_device *pdev)
 	b->host.priv = b;
 	platform_set_drvdata(pdev, b);
 	mutex_init(&b->tx_lock);
+	mutex_init(&b->rx_lock);
 	INIT_DELAYED_WORK(&b->rx_poll_work, stp_btif_rx_poll);
 	INIT_DELAYED_WORK(&b->hif_work, stp_btif_hif_work);
 	b->wmt_query_ret = -ENODATA;
