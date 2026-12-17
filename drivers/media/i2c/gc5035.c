@@ -564,9 +564,15 @@ static int gc5035_power_on(struct device *dev)
 	struct gc5035 *sensor = to_gc5035(sd);
 	int ret;
 
-	gpiod_set_value_cansleep(sensor->reset_gpio, 1);
+	/*
+	 * Vendor PASCALD_HLT_FRONT_GC5035 order: PDN low, RST low (3 ms),
+	 * DOVDD/DVDD/AVDD (1 ms each), MIPI switch high (done by pinctrl),
+	 * RST high (3 ms), PDN high (3 ms), then MCLK last (3 ms).
+	 */
 	if (sensor->pwdn_gpio)
 		gpiod_set_value_cansleep(sensor->pwdn_gpio, 1);
+	gpiod_set_value_cansleep(sensor->reset_gpio, 1);
+	usleep_range(3000, 3500);
 
 	ret = regulator_enable(sensor->supplies[0].consumer);
 	if (ret)
@@ -581,18 +587,20 @@ static int gc5035_power_on(struct device *dev)
 	ret = regulator_enable(sensor->supplies[2].consumer);
 	if (ret)
 		goto err_avdd;
-	usleep_range(GC5035_SLEEP_US, GC5035_SLEEP_US + 500);
+	usleep_range(3000, 3500);
+
+	gpiod_set_value_cansleep(sensor->reset_gpio, 0);
+	usleep_range(3000, 3500);
+
+	if (sensor->pwdn_gpio) {
+		gpiod_set_value_cansleep(sensor->pwdn_gpio, 0);
+		usleep_range(3000, 3500);
+	}
 
 	ret = clk_prepare_enable(sensor->xclk);
 	if (ret)
 		goto err_clk;
-
-	usleep_range(GC5035_SLEEP_US, GC5035_SLEEP_US + 500);
-
-	gpiod_set_value_cansleep(sensor->reset_gpio, 0);
-	if (sensor->pwdn_gpio)
-		gpiod_set_value_cansleep(sensor->pwdn_gpio, 0);
-	usleep_range(GC5035_WAKE_US, GC5035_WAKE_US + 1000);
+	usleep_range(3000, 3500);
 
 	return 0;
 
@@ -610,12 +618,12 @@ static int gc5035_power_off(struct device *dev)
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct gc5035 *sensor = to_gc5035(sd);
 
+	clk_disable_unprepare(sensor->xclk);
 	gpiod_set_value_cansleep(sensor->reset_gpio, 1);
 	if (sensor->pwdn_gpio)
 		gpiod_set_value_cansleep(sensor->pwdn_gpio, 1);
 	usleep_range(GC5035_SLEEP_US, GC5035_SLEEP_US + 500);
 
-	clk_disable_unprepare(sensor->xclk);
 	regulator_disable(sensor->supplies[2].consumer);
 	regulator_disable(sensor->supplies[1].consumer);
 	regulator_disable(sensor->supplies[0].consumer);

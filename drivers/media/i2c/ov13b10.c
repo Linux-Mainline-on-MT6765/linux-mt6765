@@ -1216,11 +1216,10 @@ static int ov13b10_power_off(struct device *dev)
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct ov13b10 *ov13b10 = to_ov13b10(sd);
 
+	clk_disable_unprepare(ov13b10->img_clk);
 	gpiod_set_value_cansleep(ov13b10->reset, 1);
 	regulator_bulk_disable(ARRAY_SIZE(ov13b10_supply_names),
 			       ov13b10->supplies);
-
-	clk_disable_unprepare(ov13b10->img_clk);
 
 	return 0;
 }
@@ -1231,21 +1230,33 @@ static int ov13b10_power_on(struct device *dev)
 	struct ov13b10 *ov13b10 = to_ov13b10(sd);
 	int ret;
 
-	ret = clk_prepare_enable(ov13b10->img_clk);
-	if (ret < 0) {
-		dev_err(dev, "failed to enable imaging clock: %d", ret);
-		return ret;
-	}
+	/*
+	 * Vendor power-up order: XSHUTDN low, DOVDD/AVDD/DVDD on,
+	 * XSHUTDN high (6 ms), then MCLK (5 ms).  The OV13B10 does not
+	 * ACK on I2C if reset is high during rail ramp or MCLK runs early.
+	 */
+	gpiod_set_value_cansleep(ov13b10->reset, 1);
+	usleep_range(1000, 1500);
+
 	ret = regulator_bulk_enable(ARRAY_SIZE(ov13b10_supply_names),
 				    ov13b10->supplies);
 	if (ret < 0) {
 		dev_err(dev, "failed to enable regulators\n");
-		clk_disable_unprepare(ov13b10->img_clk);
 		return ret;
 	}
+	usleep_range(3000, 3500);
 
 	gpiod_set_value_cansleep(ov13b10->reset, 0);
-	/* 5ms to wait ready after XSHUTDN assert */
+	usleep_range(6000, 6500);
+
+	ret = clk_prepare_enable(ov13b10->img_clk);
+	if (ret < 0) {
+		dev_err(dev, "failed to enable imaging clock: %d", ret);
+		gpiod_set_value_cansleep(ov13b10->reset, 1);
+		regulator_bulk_disable(ARRAY_SIZE(ov13b10_supply_names),
+				       ov13b10->supplies);
+		return ret;
+	}
 	usleep_range(5000, 5500);
 
 	return 0;
@@ -1505,7 +1516,7 @@ static int ov13b10_get_pm_resources(struct ov13b10 *ov13b)
 	int ret;
 
 	ov13b->reset = devm_gpiod_get_optional(ov13b->dev, "reset",
-					       GPIOD_OUT_LOW);
+					       GPIOD_OUT_HIGH);
 	if (IS_ERR(ov13b->reset))
 		return dev_err_probe(ov13b->dev, PTR_ERR(ov13b->reset),
 				     "failed to get reset gpio\n");

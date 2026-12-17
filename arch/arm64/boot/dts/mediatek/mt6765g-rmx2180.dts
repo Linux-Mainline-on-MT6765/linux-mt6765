@@ -39,7 +39,7 @@
 	};
 
 	chosen {
-		bootargs = "console=tty0 console=ttyGS0 root=/dev/mmcblk0p45 rootwait rootdelay=2 pmos.debug-shell PMOS_NOSPLASH clk_ignore_unused regulator_ignore_unused pd_ignore_unused loglevel=8 fbcon=map:0 fw_devlink=permissive";
+		bootargs = "console=tty0 console=ttyGS0 root=/dev/mmcblk0p45 rootwait rootdelay=2 PMOS_NOSPLASH clk_ignore_unused regulator_ignore_unused pd_ignore_unused loglevel=8 fbcon=map:0 fw_devlink=permissive";
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
@@ -1158,7 +1158,8 @@
  * 100 kHz (no clock-frequency property in the vendor node).
  */
 &i2c3 {
-	status = "okay";
+	/* NFC disabled for now (temporary). */
+	status = "disabled";
 	clock-frequency = <100000>;
 	mediatek,ch-offset = <0x100>;
 	pinctrl-names = "default";
@@ -1197,7 +1198,6 @@
 		dvdd-supply = <&mt6357_vcamd_reg>;
 		avdd-supply = <&mt6357_vcama_reg>;
 		reset-gpios = <&pio 102 GPIO_ACTIVE_LOW>;
-		pwdn-gpios = <&pio 167 GPIO_ACTIVE_LOW>;
 
 		port {
 			front_camera_out: endpoint {
@@ -1821,12 +1821,14 @@
 		pins-mi {
 			pinmux = <PINMUX_GPIO21__FUNC_SPI3_MI>;
 			input-enable;
+			drive-strength = <4>;
 		};
 
 		pins-bus {
 			pinmux = <PINMUX_GPIO22__FUNC_SPI3_CSB>,
 				 <PINMUX_GPIO23__FUNC_SPI3_MO>,
 				 <PINMUX_GPIO24__FUNC_SPI3_CLK>;
+			drive-strength = <4>;
 		};
 	};
 
