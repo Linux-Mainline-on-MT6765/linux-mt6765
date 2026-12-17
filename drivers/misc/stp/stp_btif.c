@@ -279,39 +279,28 @@ static void stp_btif_wak(struct stp_btif *b)
 	btif_set(b->dev, b->btif, BTIF_WAK, BTIF_WAK_BIT);
 }
 
-static int stp_btif_dma_send(struct stp_btif *b, const u8 *buf, size_t len)
+static int stp_btif_pio_send(struct stp_btif *b, const u8 *buf, size_t len)
 {
-	u32 avail, wpt, tail, wrap;
+	size_t i;
 
 	if (!b->open)
 		return -ENODEV;
 
-	avail = readl(b->tx.base + DMA_VFF_LEFT_SIZE);
-	if (len > avail)
-		return -ENOSPC;
-
-	wpt = readl(b->tx.base + DMA_VFF_WPT) & DMA_PTR_MASK;
-	wrap = readl(b->tx.base + DMA_VFF_WPT) & DMA_PTR_WRAP;
-	if (wpt >= BTIF_VFIFO_SIZE)
-		wpt = 0;
-
-	tail = min_t(size_t, len, BTIF_VFIFO_SIZE - wpt);
-	memcpy(b->tx.virt + wpt, buf, tail);
-	if (len > tail)
-		memcpy(b->tx.virt, buf + tail, len - tail);
-	mb();
-
-	wpt += len;
-	if (wpt >= BTIF_VFIFO_SIZE) {
-		wpt -= BTIF_VFIFO_SIZE;
-		wrap ^= DMA_PTR_WRAP;
-	}
-	b->tx.wrap = wrap;
-
-	/* Doorbell: enable engine, then publish the new write pointer. */
-	writel(DMA_EN_BIT, b->tx.base + DMA_EN);
-	writel(wpt | wrap, b->tx.base + DMA_VFF_WPT);
 	stp_btif_wak(b);
+	for (i = 0; i < len; i++) {
+		unsigned long deadline = jiffies + msecs_to_jiffies(100);
+
+		while (!(readl(b->btif + BTIF_LSR) & BIT(5))) {
+			if (time_after(jiffies, deadline)) {
+				dev_err(b->dev,
+					"BTIF TX FIFO timeout at %zu/%zu (lsr=0x%x)\n",
+					i, len, readl(b->btif + BTIF_LSR));
+				return -ETIMEDOUT;
+			}
+			cpu_relax();
+		}
+		writel(buf[i], b->btif + BTIF_RBR);
+	}
 	return len;
 }
 
@@ -346,7 +335,7 @@ static int stp_btif_xmit(struct stp_host *host, u8 chan,
 	}
 	memcpy(frame + STP_HDR_SIZE, buf, len);
 
-	ret = stp_btif_dma_send(b, frame, len + STP_HDR_SIZE + STP_TRAILER_SIZE);
+	ret = stp_btif_pio_send(b, frame, len + STP_HDR_SIZE + STP_TRAILER_SIZE);
 	if (ret > 0) {
 		b->tx_frames++;
 		dev_info_ratelimited(b->dev,
@@ -465,6 +454,10 @@ static void stp_btif_rx_byte(struct stp_btif *b, u8 c)
 			"STP RX frame chan=%u len=%u seq=%u ack=%u head=%*ph\n",
 			b->rx_chan, b->rx_len, b->rx_seq, b->rx_ack,
 			(int)min_t(u16, b->rx_len, 8), b->rx_buf);
+		if (b->rx_chan == 5)
+			dev_err_ratelimited(b->dev,
+				"STP ASSERT/COREDUMP (len=%u): %*pE\n",
+				b->rx_len, (int)b->rx_len, b->rx_buf);
 		stp_host_rx(&b->host, b->rx_chan, b->rx_buf, b->rx_len);
 		stp_btif_rx_reset(b);
 		return;
@@ -615,18 +608,6 @@ static void stp_btif_rx_poll(struct work_struct *work)
 	if (!READ_ONCE(b->open))
 		return;
 
-	/*
-	 * Safety net for missed edge-triggered RX DMA IRQs / sleeping firmware:
-	 * pulse WAK and nudge TX doorbell so CONSYS can DMA pending responses
-	 * into the host vFIFO, then drain anything that arrived.
-	 */
-	stp_btif_wak(b);
-	{
-		u32 wpt = readl(b->tx.base + DMA_VFF_WPT);
-
-		writel(DMA_EN_BIT, b->tx.base + DMA_EN);
-		writel(wpt, b->tx.base + DMA_VFF_WPT);
-	}
 	if (readl(b->rx.base + DMA_VFF_VALID_SIZE) ||
 	    (readl(b->rx.base + DMA_INT_FLAG) & (RX_DMA_INT_DONE | RX_DMA_INT_THRE))) {
 		writel(RX_DMA_INT_DONE | RX_DMA_INT_THRE,
@@ -657,12 +638,10 @@ static int stp_btif_open(struct stp_host *host)
 		clk_prepare_enable(b->clk_apdma);
 
 	stp_btif_hw_init(b);
-	stp_btif_dma_init(b, &b->tx, BTIF_VFIFO_SIZE - 7, false);
 	stp_btif_dma_init(b, &b->rx, 1, true);
 
-	writel(DMA_EN_BIT, b->tx.base + DMA_EN);
 	writel(DMA_EN_BIT, b->rx.base + DMA_EN);
-	btif_set(b->dev, b->btif, BTIF_DMA_EN, BTIF_DMA_TX | BTIF_DMA_RX);
+	btif_set(b->dev, b->btif, BTIF_DMA_EN, BTIF_DMA_RX);
 
 	/* Let the RX thread process WMT events while we switch modes. */
 	b->open = true;
@@ -720,7 +699,7 @@ static void stp_btif_poll(struct stp_host *host)
 	stp_btif_wak(b);
 	/* Sparse real STP TX nudge (caller paces this ~1s). */
 	if (mutex_trylock(&b->tx_lock)) {
-		stp_btif_dma_send(b, ack6, sizeof(ack6));
+		stp_btif_pio_send(b, ack6, sizeof(ack6));
 		mutex_unlock(&b->tx_lock);
 	}
 	if (readl(b->rx.base + DMA_VFF_VALID_SIZE) ||
