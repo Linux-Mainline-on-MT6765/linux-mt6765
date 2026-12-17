@@ -36,6 +36,7 @@ struct hx_ts {
 	struct delayed_work poll;
 	unsigned int zero_frames;
 	unsigned int recoveries;
+	unsigned int spi_errors;
 	unsigned int data_logged;
 	unsigned int multi_logged;
 	bool touch_down;
@@ -782,8 +783,27 @@ static irqreturn_t hx_irq(int irq, void *arg)
 	bool reported = false;
 
 	ret = hx_read_frame(ts, frame);
-	if (ret)
+	if (ret) {
+		ts->spi_errors++;
+		if (ts->spi_errors == 1 || !(ts->spi_errors % 100))
+			pr_warn_ratelimited("hx83102d: SPI read failed %d (%u in a row)\n",
+					    ret, ts->spi_errors);
+		if (ts->touch_down) {
+			ts->touch_down = false;
+			input_mt_sync_frame(ts->input);
+			input_sync(ts->input);
+		}
+		if (ts->spi_errors >= 20 && ts->recoveries < 3) {
+			ts->recoveries++;
+			pr_info("hx83102d: %u SPI errors, recovering MCU (attempt %u)\n",
+				ts->spi_errors, ts->recoveries);
+			hx_boot(ts);
+			ts->zero_frames = 0;
+			ts->spi_errors = 0;
+		}
 		return IRQ_HANDLED;
+	}
+	ts->spi_errors = 0;
 
 	for (i = 0; i < sizeof(frame); i++)
 		sum += frame[i];
@@ -793,11 +813,11 @@ static irqreturn_t hx_irq(int irq, void *arg)
 	if (!sum || (sum & 0xff)) {
 		if (!sum) {
 			ts->zero_frames++;
-			if (ts->recoveries < 2 && ts->zero_frames >= 250) {
+			if (ts->recoveries < 3 && ts->zero_frames >= 250) {
 				ts->recoveries++;
 				pr_info("hx83102d: recovering MCU after %u zero frames\n",
 					ts->zero_frames);
-				ret = hx_boot(ts);
+				hx_boot(ts);
 				ts->zero_frames = 0;
 			}
 		}
@@ -849,9 +869,14 @@ static irqreturn_t hx_irq(int irq, void *arg)
 static void hx_poll(struct work_struct *work)
 {
 	struct hx_ts *ts = container_of(to_delayed_work(work), struct hx_ts, poll);
+	unsigned int delay = 8;
 
 	hx_irq(0, ts);
-	schedule_delayed_work(&ts->poll, msecs_to_jiffies(8));
+	/* If the MCU/SPI is unresponsive, back off instead of hammering the
+	 * bus with 8 ms timeouts (log storm + busy workqueue). */
+	if (ts->spi_errors)
+		delay = ts->spi_errors >= 5 ? 1000 : 100;
+	schedule_delayed_work(&ts->poll, msecs_to_jiffies(delay));
 }
 
 static void hx_cancel_poll(void *data)

@@ -1704,8 +1704,8 @@ static int spi_transfer_wait(struct spi_controller *ctlr,
 		if (ms == 0) {
 			SPI_STATISTICS_INCREMENT_FIELD(statm, timedout);
 			SPI_STATISTICS_INCREMENT_FIELD(stats, timedout);
-			dev_err(&msg->spi->dev,
-				"SPI transfer timed out\n");
+			dev_err_ratelimited(&msg->spi->dev,
+					    "SPI transfer timed out\n");
 			return -ETIMEDOUT;
 		}
 
