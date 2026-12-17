@@ -444,7 +444,7 @@ static int stp_hub_probe(struct platform_device *pdev)
 
 	/* Clients such as the BT HCI driver may already be open and waiting
 	 * for the link before this point. */
-	complete(&host->ready);
+	complete_all(&host->ready);
 	stp_host_event(host, STP_EVENT_LINK_UP);
 	pr_crit("STP: hub bound to %s\n", dev_name(host->dev));
 	return 0;
