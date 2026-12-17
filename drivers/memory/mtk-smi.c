@@ -1073,7 +1073,8 @@ static int __maybe_unused mtk_smi_common_resume(struct device *dev)
 		writel_relaxed(init[i].value, common->base + init[i].offset);
 
 	if (common->plat == &mtk_smi_common_mt6765 &&
-	    of_machine_is_compatible("lenovo,tab-m10-fhd-plus"))
+	    (of_machine_is_compatible("lenovo,tab-m10-fhd-plus") ||
+	     of_machine_is_compatible("realme,rmx2180")))
 		bus_sel &= ~F_MMU1_LARB(3);
 	writel(bus_sel, common->base + SMI_BUS_SEL);
 	return 0;
