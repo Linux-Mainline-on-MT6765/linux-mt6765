@@ -57,9 +57,14 @@ static int stp_bt_open(struct hci_dev *hdev)
 			bt_err("STP host ready wait timed out, trying anyway\n");
 	}
 
-	/* Vendor BT_open(): mtk_wcn_wmt_func_on(WMTDRV_TYPE_BT).  Our STP
-	 * delivery to hci_recv_frame() is the equivalent of bluez mode.
+	/* Vendor BT_open(): ensure WMT core is on, then power on BT via
+	 * mtk_wcn_wmt_func_on(WMTDRV_TYPE_BT).  Our STP delivery to
+	 * hci_recv_frame() is the equivalent of bluez mode.
 	 */
+	ret = stp_wmt_func_ctrl(bt->cl->host, WMT_DRV_WMT, 1);
+	if (ret)
+		bt_err("WMT FUNC_CTRL(WMT,1) failed: %d (continuing)\n", ret);
+
 	ret = stp_wmt_func_ctrl(bt->cl->host, WMT_DRV_BT, 1);
 	if (ret) {
 		bt_err("WMT FUNC_CTRL(BT,1) failed: %d (continuing)\n", ret);
