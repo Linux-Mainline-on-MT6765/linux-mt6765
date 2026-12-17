@@ -5091,6 +5091,18 @@ static int wfwdl_connect(struct wiphy *wiphy, struct net_device *dev,
 	    sme->auth_type != NL80211_AUTHTYPE_AUTOMATIC)
 		return -EOPNOTSUPP;
 
+	/*
+	 * Remove any active firmware association/keys/BSS before connecting to a
+	 * new network (e.g. roaming to another BSSID of the same ESS), if not done
+	 * the firmware hits privacy.c:1353 when joining on the new channel if the
+	 * old keys/BSS are still active.
+	 */
+	if (READ_ONCE(w->associated) || READ_ONCE(w->sta_active) ||
+	    READ_ONCE(w->bss_active) || READ_ONCE(w->ch_active)) {
+		wfwdl_trigger_disconnect(w, WLAN_REASON_DEAUTH_LEAVING, true);
+		flush_work(&w->disconn_work);
+	}
+
 	ie_len = min_t(size_t, sme->ie_len, 512);
 	mutex_lock(&w->cmd_mutex);
 	if (READ_ONCE(w->conn.state) != 0) {
