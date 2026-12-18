@@ -204,6 +204,8 @@ static int mtk_cam_vb2_buf_prepare(struct vb2_buffer *vb)
 
 	/* A DMABUF can be re-imported at another address, always refresh. */
 	buf->daddr = vb2_dma_contig_plane_dma_addr(vb, 0);
+	dev_info(cam->dev, "buf phys=%pad size=%u\n", &buf->daddr,
+		 fmt->plane_fmt[0].sizeimage);
 
 	return 0;
 }
@@ -229,6 +231,106 @@ void mtk_cam_vb2_return_all_buffers(struct mtk_cam_dev *cam,
 		vb2_buffer_done(&buf->v4l2_buf.vb2_buf, state);
 	}
 	spin_unlock_irqrestore(&cam->buf_list_lock, flags);
+}
+
+static void mtk_cam_set_pad_fmt(struct v4l2_subdev *sd, unsigned int pad,
+				const struct v4l2_mbus_framefmt *fmt)
+{
+	struct v4l2_subdev_state *state;
+	struct v4l2_mbus_framefmt *f;
+
+	state = v4l2_subdev_lock_and_get_active_state(sd);
+	if (!state)
+		return;
+	f = v4l2_subdev_state_get_format(state, pad);
+	if (f)
+		*f = *fmt;
+	v4l2_subdev_unlock_state(state);
+}
+
+/*
+ * The video node format is authoritative: mirror it on the CAMSV pads and
+ * on the SENINF output/input and sensor pads it is routed to, so that
+ * userspace does not have to keep every subdev format in sync for the
+ * pipeline link validation.
+ */
+static void mtk_cam_sync_fmt(struct mtk_cam_dev *cam)
+{
+	const struct v4l2_pix_format_mplane *pix = &cam->vdev.format;
+	struct v4l2_mbus_framefmt mf = {
+		.code = cam->vdev.fmtinfo->code,
+		.width = pix->width,
+		.height = pix->height,
+		.field = V4L2_FIELD_NONE,
+		.colorspace = pix->colorspace,
+		.xfer_func = pix->xfer_func,
+		.ycbcr_enc = pix->ycbcr_enc,
+		.quantization = pix->quantization,
+	};
+	struct v4l2_subdev *seninf, *sensor;
+	struct v4l2_subdev_state *state;
+	struct media_pad *remote = NULL;
+	u32 sink_pad = 0;
+
+	if (!cam->seninf)
+		cam->seninf = media_pad_remote_pad_first(&cam->subdev_pads[MTK_CAM_CIO_PAD_SENINF]);
+	if (!cam->seninf)
+		return;
+
+	seninf = media_entity_to_v4l2_subdev(cam->seninf->entity);
+	state = v4l2_subdev_lock_and_get_active_state(seninf);
+	if (!state)
+		return;
+	if (v4l2_subdev_routing_find_opposite_end(&state->routing,
+						  cam->seninf->index, 0,
+						  &sink_pad, NULL))
+		sink_pad = cam->seninf->index;
+	v4l2_subdev_unlock_state(state);
+
+	remote = media_pad_remote_pad_first(&seninf->entity.pads[sink_pad]);
+	if (remote && is_media_entity_v4l2_subdev(remote->entity)) {
+		struct v4l2_subdev_format sfmt = {
+			.which = V4L2_SUBDEV_FORMAT_ACTIVE,
+			.pad = remote->index,
+			.format = mf,
+		};
+
+		sensor = media_entity_to_v4l2_subdev(remote->entity);
+		/*
+		 * Ask the sensor driver to select its mode: sensor get_fmt
+		 * reports the driver's current mode, not the raw state.
+		 * Pass a NULL state: the call wrapper locks the subdev active
+		 * state when the driver has one, and drivers without subdev
+		 * state (ov13b10) ignore it.
+		 */
+		v4l2_subdev_call(sensor, pad, set_fmt, NULL, NULL, &sfmt);
+		mf = sfmt.format;
+		mtk_cam_set_pad_fmt(sensor, remote->index, &mf);
+	}
+
+	mtk_cam_set_pad_fmt(&cam->subdev, MTK_CAM_CIO_PAD_SENINF, &mf);
+	mtk_cam_set_pad_fmt(&cam->subdev, MTK_CAM_CIO_PAD_VIDEO, &mf);
+	mtk_cam_set_pad_fmt(seninf, cam->seninf->index, &mf);
+	if (sink_pad != cam->seninf->index)
+		mtk_cam_set_pad_fmt(seninf, sink_pad, &mf);
+}
+
+static int mtk_cam_link_validate(struct media_link *link)
+{
+	struct v4l2_subdev *sd = media_entity_to_v4l2_subdev(link->sink->entity);
+	struct mtk_cam_dev *cam =
+		container_of(sd, struct mtk_cam_dev, subdev);
+
+	/*
+	 * Starting a pipeline validates every enabled link reachable from the
+	 * video node, including the other CAMSV instance behind the same
+	 * SENINF. That instance is idle and its pads still hold the default
+	 * format, so only validate formats of a CAMSV being started.
+	 */
+	if (!cam->streaming)
+		return 0;
+
+	return v4l2_subdev_link_validate(link);
 }
 
 static int mtk_cam_vb2_start_streaming(struct vb2_queue *vq,
@@ -260,6 +362,9 @@ static int mtk_cam_vb2_start_streaming(struct vb2_queue *vq,
 	/* Enable CMOS and VF */
 	mtk_camsv_stream_on(cam);
 
+	mtk_cam_sync_fmt(cam);
+	cam->streaming = true;
+
 	/* Start streaming of the whole pipeline now. */
 	ret = video_device_pipeline_start(&vdev->vdev, &cam->pipeline);
 	if (ret)
@@ -279,6 +384,7 @@ static int mtk_cam_vb2_start_streaming(struct vb2_queue *vq,
 fail_no_stream:
 	video_device_pipeline_stop(&vdev->vdev);
 fail_pm_put:
+	cam->streaming = false;
 	mtk_camsv_stream_off(cam);
 	pm_runtime_mark_last_busy(cam->dev);
 	pm_runtime_put_autosuspend(cam->dev);
@@ -296,6 +402,7 @@ static void mtk_cam_vb2_stop_streaming(struct vb2_queue *vq)
 		vb2_queue_to_mtk_cam_video_device(vq);
 
 	/* Disable CMOS and VF */
+	cam->streaming = false;
 	mtk_camsv_stream_off(cam);
 
 	v4l2_subdev_disable_streams(&cam->subdev,
@@ -494,7 +601,7 @@ static const struct v4l2_subdev_internal_ops mtk_cam_internal_ops = {
  */
 
 static const struct media_entity_operations mtk_cam_media_entity_ops = {
-	.link_validate = v4l2_subdev_link_validate,
+	.link_validate = mtk_cam_link_validate,
 	.get_fwnode_pad = v4l2_subdev_get_fwnode_pad_1_to_1,
 };
 
@@ -669,6 +776,8 @@ static int mtk_cam_vidioc_s_fmt(struct file *file, void *fh,
 	vdev->format = f->fmt.pix_mp;
 	vdev->fmtinfo =
 		mtk_cam_format_info_by_fourcc(f->fmt.pix_mp.pixelformat);
+
+	mtk_cam_sync_fmt(container_of(vdev, struct mtk_cam_dev, vdev));
 
 	return 0;
 }

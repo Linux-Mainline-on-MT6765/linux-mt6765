@@ -41,6 +41,7 @@ struct hx_ts {
 	struct input_dev *input;
 	struct touchscreen_properties props;
 	const char *fw_name;
+	const struct firmware *fw;
 	struct delayed_work poll;
 	unsigned int zero_frames;
 	unsigned int recoveries;
@@ -651,15 +652,45 @@ out:
 	return ret;
 }
 
+/*
+ * Keep the firmware cached from probe: the file only exists while the
+ * initramfs is mounted, so a later recovery (or resume) cannot reload it
+ * from the rootfs.  Still fall back to request_firmware() and cache on
+ * success if probe did not leave an image behind.
+ */
+static const struct firmware *hx_get_fw(struct hx_ts *ts)
+{
+	const struct firmware *fw;
+	int ret;
+
+	if (ts->fw)
+		return ts->fw;
+	ret = request_firmware(&fw, ts->fw_name, &ts->spi->dev);
+	if (ret)
+		return ERR_PTR(ret);
+	ts->fw = fw;
+	return fw;
+}
+
+static void hx_put_fw(void *data)
+{
+	struct hx_ts *ts = data;
+
+	if (!ts->fw)
+		return;
+	release_firmware(ts->fw);
+	ts->fw = NULL;
+}
+
 static int hx_boot(struct hx_ts *ts)
 {
 	const struct firmware *fw;
 	u32 v = 0, ic_id = 0;
 	int ret;
 
-	ret = request_firmware(&fw, ts->fw_name, &ts->spi->dev);
-	if (ret)
-		return ret;
+	fw = hx_get_fw(ts);
+	if (IS_ERR(fw))
+		return PTR_ERR(fw);
 
 	/* Vendor power-on: assert reset, then release it. */
 	gpiod_set_value_cansleep(ts->reset, 1);
@@ -739,11 +770,9 @@ static int hx_boot(struct hx_ts *ts)
 	 * give the MCU time to finish reloading before polling. */
 	msleep(300);
 	pr_info("hx83102d: ready (ic %08x, fw %zu bytes)\n", ic_id, fw->size);
-	release_firmware(fw);
 	return 0;
 err:
 	pr_err("hx83102d: boot failed %d\n", ret);
-	release_firmware(fw);
 	return ret;
 }
 
@@ -754,7 +783,6 @@ err:
  */
 static void hx_recover(struct hx_ts *ts, const char *why, unsigned int frames)
 {
-	unsigned int attempt;
 	int ret;
 
 	if (ts->recoveries >= HX_RECOVER_MAX)
@@ -763,10 +791,9 @@ static void hx_recover(struct hx_ts *ts, const char *why, unsigned int frames)
 	    time_before(jiffies, ts->last_recovery + HX_RECOVER_MIN_INTERVAL))
 		return;
 
-	attempt = ++ts->recoveries;
 	ts->last_recovery = jiffies;
-	pr_info("hx83102d: recovery %u/%u (%s, %u frames)\n", attempt,
-		HX_RECOVER_MAX, why, frames);
+	pr_info("hx83102d: recovery %u/%u (%s, %u frames)\n",
+		ts->recoveries + 1, HX_RECOVER_MAX, why, frames);
 	if (ts->touch_down) {
 		ts->touch_down = false;
 		input_mt_sync_frame(ts->input);
@@ -775,6 +802,19 @@ static void hx_recover(struct hx_ts *ts, const char *why, unsigned int frames)
 	ret = hx_boot(ts);
 	if (ret)
 		pr_warn("hx83102d: recovery failed %d\n", ret);
+	else
+		ts->recoveries++;
+	if (ret) {
+		/*
+		 * Do not charge the budget when re-init failed: the TDDI
+		 * shares its power rails with the panel, so attempts made
+		 * while the display is blanked cannot reach the MCU.  Keep
+		 * zero_frames saturated so hx_recover() retries (throttled
+		 * by HX_RECOVER_MIN_INTERVAL) once the panel powers it back.
+		 */
+		ts->spi_errors = 0;
+		return;
+	}
 	ts->zero_frames = 0;
 	ts->spi_errors = 0;
 }
@@ -938,6 +978,14 @@ static int hx_probe(struct spi_device *spi)
 	ret = device_property_read_string(dev, "firmware-name", &ts->fw_name);
 	if (ret)
 		return dev_err_probe(dev, ret, "missing firmware-name\n");
+	/* Fetch once while the initramfs is mounted; keep it for recovery. */
+	ret = devm_add_action_or_reset(dev, hx_put_fw, ts);
+	if (ret)
+		return ret;
+	ret = request_firmware(&ts->fw, ts->fw_name, dev);
+	if (ret)
+		return dev_err_probe(dev, ret, "firmware %s unavailable\n",
+				     ts->fw_name);
 	ret = devm_regulator_get_enable(dev, "vdd");
 	if (ret)
 		return dev_err_probe(dev, ret, "VDD unavailable\n");
@@ -988,13 +1036,12 @@ static int hx_resume(struct device *dev)
 	struct hx_ts *ts = dev_get_drvdata(dev);
 	int ret = hx_boot(ts);
 
-	if (!ret) {
+	ts->recoveries = 0;
+	ts->last_recovery = 0;
+	ts->spi_errors = 0;
+	if (!ret)
 		ts->zero_frames = 0;
-		ts->recoveries = 0;
-		ts->spi_errors = 0;
-		ts->last_recovery = 0;
-		schedule_delayed_work(&ts->poll, msecs_to_jiffies(16));
-	}
+	schedule_delayed_work(&ts->poll, msecs_to_jiffies(16));
 	return ret;
 }
 

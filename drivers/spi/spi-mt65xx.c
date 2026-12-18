@@ -418,6 +418,10 @@ static int mtk_spi_hw_init(struct spi_controller *host,
 		else
 			reg_val &= ~SPI_CMD_CS_POL;
 
+		/*
+		 * MT6765 enhance timing: sample edge is selected per device
+		 * from DT, independent of CPHA.
+		 */
 		if (chip_config->sample_sel)
 			reg_val |= SPI_CMD_SAMPLE_SEL;
 		else
@@ -779,8 +783,28 @@ static int mtk_spi_setup(struct spi_device *spi)
 {
 	struct mtk_spi *mdata = spi_controller_get_devdata(spi->controller);
 
-	if (!spi->controller_data)
-		spi->controller_data = (void *)&mtk_default_chip_info;
+	if (!spi->controller_data) {
+		struct mtk_chip_config *chip_config;
+
+		/*
+		 * Attach devres to the controller device: the spi_device has
+		 * not probed yet and any devres on it triggers
+		 * "Resources present before probing" (-EBUSY).
+		 */
+		chip_config = devm_kmemdup(&spi->controller->dev,
+					   &mtk_default_chip_info,
+					   sizeof(*chip_config), GFP_KERNEL);
+		if (!chip_config)
+			return -ENOMEM;
+		chip_config->sample_sel =
+			of_property_read_bool(spi->dev.of_node,
+					      "mediatek,sample-sel");
+		spi->controller_data = chip_config;
+		dev_info(&spi->dev,
+			 "spi setup: mode=0x%x speed=%u sample_sel=%d\n",
+			 spi->mode, spi->max_speed_hz,
+			 chip_config->sample_sel);
+	}
 
 	if (mdata->dev_comp->need_pad_sel && spi_get_csgpiod(spi, 0))
 		/* CS de-asserted, gpiolib will handle inversion */
@@ -1203,6 +1227,13 @@ static int mtk_spi_probe(struct platform_device *pdev)
 
 	if (mdata->dev_comp->must_tx)
 		host->flags = SPI_CONTROLLER_MUST_TX;
+	/*
+	 * The controller must be reset between messages (mtk_spi_set_cs does
+	 * this). With a GPIO chip select the SPI core only calls ->set_cs()
+	 * when SPI_CONTROLLER_GPIO_SS is set; otherwise the state machine
+	 * stays PAUSED and the next message issues RESUME instead of ACT.
+	 */
+	host->flags |= SPI_CONTROLLER_GPIO_SS;
 	if (mdata->dev_comp->ipm_design)
 		host->mode_bits |= SPI_LOOP | SPI_RX_DUAL | SPI_TX_DUAL |
 				   SPI_RX_QUAD | SPI_TX_QUAD;

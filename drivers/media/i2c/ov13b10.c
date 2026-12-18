@@ -1275,8 +1275,8 @@ static int ov13b10_start_streaming(struct ov13b10 *ov13b)
 	ret = ov13b10_write_reg(ov13b, OV13B10_REG_SOFTWARE_RST,
 				OV13B10_REG_VALUE_08BIT, OV13B10_SOFTWARE_RST);
 	if (ret) {
-		dev_err(ov13b->dev, "%s failed to set powerup registers\n",
-			__func__);
+		dev_err(ov13b->dev, "%s failed to set powerup registers: %d\n",
+			__func__, ret);
 		return ret;
 	}
 
@@ -1284,7 +1284,8 @@ static int ov13b10_start_streaming(struct ov13b10 *ov13b)
 	reg_list = &link_freq_configs[link_freq_index].reg_list;
 	ret = ov13b10_write_reg_list(ov13b, reg_list);
 	if (ret) {
-		dev_err(ov13b->dev, "%s failed to set plls\n", __func__);
+		dev_err(ov13b->dev, "%s failed to set plls: %d\n",
+			__func__, ret);
 		return ret;
 	}
 
@@ -1292,27 +1293,52 @@ static int ov13b10_start_streaming(struct ov13b10 *ov13b)
 	reg_list = &ov13b->cur_mode->reg_list;
 	ret = ov13b10_write_reg_list(ov13b, reg_list);
 	if (ret) {
-		dev_err(ov13b->dev, "%s failed to set mode\n", __func__);
+		dev_err(ov13b->dev, "%s failed to set mode: %d\n",
+			__func__, ret);
 		return ret;
 	}
 
 	if (ov13b->ext_clk == OV13B10_EXT_CLK_24MHZ) {
 		ret = ov13b10_write_reg_list(ov13b, &ov13b10_pll_24mhz);
 		if (ret) {
-			dev_err(ov13b->dev, "%s failed to set 24MHz PLL\n",
-				__func__);
+			dev_err(ov13b->dev, "%s failed to set 24MHz PLL: %d\n",
+			__func__, ret);
 			return ret;
 		}
 	}
 
 	/* Apply customized values from user */
 	ret =  __v4l2_ctrl_handler_setup(ov13b->sd.ctrl_handler);
-	if (ret)
+	if (ret) {
+		dev_err(ov13b->dev, "%s: ctrl handler setup failed: %d\n",
+			__func__, ret);
 		return ret;
+	}
 
-	return ov13b10_write_reg(ov13b, OV13B10_REG_MODE_SELECT,
-				 OV13B10_REG_VALUE_08BIT,
-				 OV13B10_MODE_STREAMING);
+	ret = ov13b10_write_reg(ov13b, OV13B10_REG_MODE_SELECT,
+				OV13B10_REG_VALUE_08BIT, OV13B10_MODE_STREAMING);
+	if (ret) {
+		dev_err(ov13b->dev, "%s: start streaming write failed: %d\n",
+			__func__, ret);
+		return ret;
+	}
+	{
+		static const u16 dbg_regs[] = {
+			0x0100, 0x0303, 0x0305, 0x0325,
+			0x3808, 0x3809, 0x380a, 0x380b,
+		};
+		u32 v;
+		int i;
+
+		for (i = 0; i < ARRAY_SIZE(dbg_regs); i++) {
+			if (ov13b10_read_reg(ov13b, dbg_regs[i],
+					     OV13B10_REG_VALUE_08BIT, &v))
+				v = 0xdead;
+			dev_info(ov13b->dev, "stream: reg 0x%04x=0x%02x\n",
+				 dbg_regs[i], v & 0xff);
+		}
+	}
+	return 0;
 }
 
 /* Stop streaming */

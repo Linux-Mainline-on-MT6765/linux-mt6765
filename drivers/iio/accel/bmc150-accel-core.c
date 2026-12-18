@@ -1551,11 +1551,35 @@ static const struct iio_buffer_setup_ops bmc150_accel_buffer_ops = {
 	.postdisable = bmc150_accel_buffer_postdisable,
 };
 
+static bool dbg_dump;
+module_param(dbg_dump, bool, 0644);
+MODULE_PARM_DESC(dbg_dump, "Dump identity registers around the chip reset");
+
+static void bmc150_accel_dbg_dump(struct device *dev, struct regmap *regmap,
+				  const char *tag)
+{
+	static const unsigned int regs[] = { 0x00, 0x01, 0x02, 0x0f };
+	unsigned int v[4];
+	int i, pass;
+
+	if (!dbg_dump)
+		return;
+
+	for (pass = 0; pass < 2; pass++) {
+		for (i = 0; i < ARRAY_SIZE(regs); i++)
+			regmap_read(regmap, regs[i], &v[i]);
+		dev_err(dev, "dbg %s pass%d: 00=%02x 01=%02x 02=%02x 0f=%02x\n",
+			tag, pass, v[0], v[1], v[2], v[3]);
+	}
+}
+
 static int bmc150_accel_chip_init(struct bmc150_accel_data *data)
 {
 	struct device *dev = regmap_get_device(data->regmap);
 	int ret, i;
 	unsigned int val;
+
+	bmc150_accel_dbg_dump(dev, data->regmap, "pre-reset");
 
 	/*
 	 * Reset chip to get it in a known good state. A delay of 1.8ms after
@@ -1563,12 +1587,21 @@ static int bmc150_accel_chip_init(struct bmc150_accel_data *data)
 	 */
 	regmap_write(data->regmap, BMC150_ACCEL_REG_RESET,
 		     BMC150_ACCEL_RESET_VAL);
-	usleep_range(1800, 2500);
+	usleep_range(5000, 6000);
 
-	ret = regmap_read(data->regmap, BMC150_ACCEL_REG_CHIP_ID, &val);
-	if (ret < 0) {
-		dev_err(dev, "Error: Reading chip id\n");
-		return ret;
+	bmc150_accel_dbg_dump(dev, data->regmap, "post-reset");
+
+	for (int j = 0; j < 5; j++) {
+		ret = regmap_read(data->regmap, BMC150_ACCEL_REG_CHIP_ID, &val);
+		if (ret < 0) {
+			dev_err(dev, "Error: Reading chip id\n");
+			return ret;
+		}
+		dev_info(dev, "chip id try %d: 0x%02x\n", j, val);
+		if (val == 0xfa || val == 0xf8 || val == 0xf9 ||
+		    val == 0xfb || val == 0x03)
+			break;
+		usleep_range(2000, 2500);
 	}
 
 	dev_dbg(dev, "Chip Id %x\n", val);

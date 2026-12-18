@@ -39,7 +39,7 @@
 	};
 
 	chosen {
-		bootargs = "console=tty0 console=ttyGS0 root=/dev/mmcblk0p45 rootwait rootdelay=2 PMOS_NOSPLASH clk_ignore_unused regulator_ignore_unused pd_ignore_unused loglevel=8 fbcon=map:0 fw_devlink=permissive";
+		bootargs = "console=tty0 console=ttyGS0 root=/dev/mmcblk0p45 rootwait rootdelay=2 PMOS_NOSPLASH clk_ignore_unused regulator_ignore_unused pd_ignore_unused loglevel=8 fbcon=map:0 fw_devlink=permissive cma=128M";
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
@@ -472,6 +472,13 @@
 			reg = <0x00 0x8e000000 0x00 0x08000000>;
 			no-map;
 		};
+
+		/* 64 MB CMA pool below 4 GB for CAMSV's 32-bit physical DMA. */
+		camsv_mem: camsv@a0000000 {
+			compatible = "shared-dma-pool";
+			reusable;
+			reg = <0x00 0xa0000000 0x00 0x04000000>;
+		};
 	};
 
 	i2c_lcd_bias_bus: i2c-gpio-6 {
@@ -493,7 +500,6 @@
 				regulator-name = "lcd-avdd";
 				regulator-min-microvolt = <5700000>;
 				regulator-max-microvolt = <5700000>;
-				enable-gpios = <&pio 167 GPIO_ACTIVE_HIGH>;
 				regulator-boot-on;
 			};
 
@@ -1181,6 +1187,7 @@
 	mediatek,ch-offset = <0x100>;
 	pinctrl-names = "default";
 	pinctrl-0 = <&i2c4_pins>;
+	/* Vendor stock runs the sub-camera bus at 100 kHz (default). */
 	clock-frequency = <100000>;
 	status = "okay";
 
@@ -1192,12 +1199,14 @@
 		pinctrl-0 = <&cam1_mclk_pins>, <&cam1_avdd_pins>,
 			    <&cam1_mipi_sel_pins>;
 		clocks = <&topckgen CLK_TOP_CAMTG1_SEL>;
+		clock-names = "xclk";
 		assigned-clocks = <&topckgen CLK_TOP_CAMTG1_SEL>;
 		assigned-clock-parents = <&topckgen CLK_TOP_USB20_192M_D8>;
 		dovdd-supply = <&mt6357_vcamio_reg>;
 		dvdd-supply = <&mt6357_vcamd_reg>;
 		avdd-supply = <&mt6357_vcama_reg>;
 		reset-gpios = <&pio 102 GPIO_ACTIVE_LOW>;
+		pwdn-gpios = <&pio 167 GPIO_ACTIVE_LOW>;
 
 		port {
 			front_camera_out: endpoint {
@@ -1209,16 +1218,39 @@
 	};
 };
 
-&spi4 {
+&{/} {
+i2c_bma253: i2c-gpio-bma253 {
+	compatible = "i2c-gpio";
+	sda-gpios = <&pio 15 GPIO_ACTIVE_HIGH>;
+	scl-gpios = <&pio 16 GPIO_ACTIVE_HIGH>;
+	i2c-gpio,delay-us = <5>;
 	pinctrl-names = "default";
+	pinctrl-0 = <&bma253_i2c_pins>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	accelerometer@1e {
+		compatible = "kionix,kx023-1025";
+		reg = <0x1e>;
+		vdd-supply = <&mt6357_vio28_reg>;
+		vddio-supply = <&mt6357_vio18_reg>;
+		mount-matrix = "0", "-1", "0",
+			       "-1", "0", "0",
+			       "0", "0", "-1";
+	};
+};
+};
+
+&spi4 {
+	/* Test: BMA253 in I2C mode via i2c-gpio instead of SPI4. */
+	status = "disabled";
 	pinctrl-0 = <&spi4_pins>;
 	mediatek,pad-select = <0>;
-	status = "okay";
 
 	accelerometer@0 {
 		compatible = "bosch,bma253";
 		reg = <0>;
-		spi-max-frequency = <500000>;
+		spi-max-frequency = <1000000>;
 		/* Stock sensorhub gsensor_1 (BMA2x2) uses EINT GPIO12. */
 		interrupt-parent = <&pio>;
 		interrupts = <12 IRQ_TYPE_EDGE_RISING>;
@@ -1795,6 +1827,23 @@
 		};
 	};
 
+	bma253_i2c_pins: bma253-i2c-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO15__FUNC_GPIO15>,
+				 <PINMUX_GPIO16__FUNC_GPIO16>;
+			input-enable;
+			bias-pull-up;
+		};
+		pins-csb {
+			pinmux = <PINMUX_GPIO14__FUNC_GPIO14>;
+			output-high;
+		};
+		pins-sdo {
+			pinmux = <PINMUX_GPIO13__FUNC_GPIO13>;
+			output-low;
+		};
+	};
+
 	/* ALS/PS EINT is GPIO10 (stock 206A1). */
 	alsps_pins: alsps-pins {
 		pins-irq {
@@ -2261,6 +2310,7 @@
 	 * above for why this M4U cannot be shared with larb0.
 	 */
 	/delete-property/ iommus;
+	memory-region = <&camsv_mem>;
 	status = "okay";
 
 	ports {
@@ -2279,6 +2329,7 @@
 
 &camsv3 {
 	/delete-property/ iommus;
+	memory-region = <&camsv_mem>;
 	status = "okay";
 
 	ports {

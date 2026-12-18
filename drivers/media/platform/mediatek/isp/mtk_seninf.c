@@ -331,6 +331,49 @@ static void mtk_seninf_mux_write(struct mtk_seninf_mux *mux, u32 reg,
 	writel(value, mux->base + reg);
 }
 
+static struct mtk_seninf *seninf_diag_priv;
+
+void mtk_seninf_dump_status(struct device *dev)
+{
+	struct mtk_seninf *priv = seninf_diag_priv;
+	unsigned int i;
+
+	if (!priv)
+		return;
+
+	dev_err(dev, "seninf: TOP_CTRL=0x%08x CAM_MUX=0x%08x PHY_CSI0=0x%08x PHY_CSI1=0x%08x PHY_CSI2=0x%08x\n",
+		mtk_seninf_read(priv, SENINF_TOP_CTRL),
+		mtk_seninf_read(priv, SENINF_TOP_CAM_MUX_CTRL),
+		mtk_seninf_read(priv, SENINF_TOP_PHY_SENINF_CTL_CSI0),
+		mtk_seninf_read(priv, SENINF_TOP_PHY_SENINF_CTL_CSI1),
+		mtk_seninf_read(priv, SENINF_TOP_PHY_SENINF_CTL_CSI2));
+	for (i = 0; i < priv->conf->nb_inputs; i++) {
+		struct mtk_seninf_input *input = &priv->inputs[i];
+
+		if (!input->base)
+			continue;
+		dev_err(dev, "seninf: port=%u id=%u CTL=0x%08x INT_STATUS=0x%08x INT_EN=0x%08x INT_EN_EXT=0x%08x DGB=0x%08x LNRD=0x%08x LNRC_FSM=0x%08x MODE=0x%08x\n",
+			i, input->seninf_id,
+			mtk_seninf_input_read(input, SENINF_CSI2_CTL),
+			mtk_seninf_input_read(input, SENINF_CSI2_INT_STATUS),
+			mtk_seninf_input_read(input, SENINF_CSI2_INT_EN),
+			mtk_seninf_input_read(input, SENINF_CSI2_INT_EN_EXT),
+			mtk_seninf_input_read(input, SENINF_CSI2_DGB_SEL),
+			mtk_seninf_input_read(input, SENINF_CSI2_LNRD_TIMING),
+			mtk_seninf_input_read(input, SENINF_CSI2_LNRC_FSM),
+			mtk_seninf_input_read(input, SENINF_CSI2_MODE));
+	}
+	for (i = 0; i < priv->conf->nb_muxes; i++) {
+		struct mtk_seninf_mux *mux = &priv->muxes[i];
+
+		dev_err(dev, "seninf: mux=%u CTRL=0x%08x INTEN=0x%08x CTRL_EXT=0x%08x\n",
+			i, mtk_seninf_mux_read(mux, SENINF_MUX_CTRL),
+			mtk_seninf_mux_read(mux, SENINF_MUX_INTEN),
+			mtk_seninf_mux_read(mux, SENINF_MUX_CTRL_EXT));
+	}
+}
+EXPORT_SYMBOL_GPL(mtk_seninf_dump_status);
+
 static void __mtk_seninf_mux_update(struct mtk_seninf_mux *mux, u32 reg,
 				    u32 mask, u32 value)
 {
@@ -398,6 +441,8 @@ static void mtk_seninf_csi2_setup_phy(struct mtk_seninf *priv)
 		mtk_seninf_update(priv, SENINF_TOP_PHY_SENINF_CTL_CSI1,
 				  CK_SEL_1, input->bus.clock_lane);
 		mtk_seninf_update(priv, SENINF_TOP_PHY_SENINF_CTL_CSI1,
+				  CK_SEL_2, 2);
+		mtk_seninf_update(priv, SENINF_TOP_PHY_SENINF_CTL_CSI1,
 				  PHY_SENINF_LANE_MUX_CSI1_EN, 1);
 	}
 
@@ -409,6 +454,8 @@ static void mtk_seninf_csi2_setup_phy(struct mtk_seninf *priv)
 				  DPHY_MODE, 0 /* 4D1C */);
 		mtk_seninf_update(priv, SENINF_TOP_PHY_SENINF_CTL_CSI2,
 				  CK_SEL_1, input->bus.clock_lane);
+		mtk_seninf_update(priv, SENINF_TOP_PHY_SENINF_CTL_CSI2,
+				  CK_SEL_2, 2);
 		mtk_seninf_update(priv, SENINF_TOP_PHY_SENINF_CTL_CSI2,
 				  PHY_SENINF_LANE_MUX_CSI2_EN, 1);
 	}
@@ -1192,6 +1239,18 @@ out:
 	return ret;
 }
 
+static int mtk_seninf_register_subdev_nodes(struct mtk_seninf *priv)
+{
+	int ret;
+
+	ret = v4l2_device_register_subdev_nodes(&priv->v4l2_dev);
+	if (ret)
+		dev_err(priv->dev, "Failed to register subdev nodes: %d\n",
+			ret);
+
+	return ret;
+}
+
 static int mtk_seninf_notifier_bound(struct v4l2_async_notifier *notifier,
 				     struct v4l2_subdev *sd,
 				     struct v4l2_async_connection *asc)
@@ -1259,6 +1318,14 @@ static int mtk_seninf_notifier_bound(struct v4l2_async_notifier *notifier,
 		return ret;
 	}
 
+	/*
+	 * Register devnodes as subdevs bind instead of waiting for
+	 * .complete: complete only runs once every endpoint in the notifier
+	 * has bound, so one missing sensor would otherwise leave all
+	 * subdevs without /dev/v4l-subdev* nodes.
+	 */
+	mtk_seninf_register_subdev_nodes(priv);
+
 	return 0;
 }
 
@@ -1266,16 +1333,8 @@ static int mtk_seninf_notifier_complete(struct v4l2_async_notifier *notifier)
 {
 	struct mtk_seninf *priv = container_of(notifier, struct mtk_seninf,
 					       notifier);
-	int ret;
 
-	ret = v4l2_device_register_subdev_nodes(&priv->v4l2_dev);
-	if (ret) {
-		dev_err(priv->dev, "Failed to register subdev nodes: %d\n",
-			ret);
-		return ret;
-	}
-
-	return 0;
+	return mtk_seninf_register_subdev_nodes(priv);
 }
 
 static const struct v4l2_async_notifier_operations mtk_seninf_async_ops = {
@@ -1347,25 +1406,30 @@ static int mtk_seninf_v4l2_register(struct mtk_seninf *priv)
 	if (ret)
 		goto err_unreg_v4l2;
 
+	/* Register the media device before async subdevs bind and
+	 * subdev device nodes get created.
+	 */
+	ret = media_device_register(&priv->media_dev);
+	if (ret) {
+		dev_err_probe(dev, ret, "Failed to register media device\n");
+		goto err_subdev_cleanup;
+	}
+
 	/* Set up async device */
 	ret = mtk_seninf_v4l2_async_register(priv);
 	if (ret) {
 		dev_err_probe(dev, ret,
 			      "Failed to register v4l2 async notifier\n");
-		goto err_subdev_cleanup;
+		goto err_unreg_media;
 	}
 
-	/* Register media device */
-	ret = media_device_register(&priv->media_dev);
-	if (ret) {
-		dev_err_probe(dev, ret, "Failed to register media device\n");
-		goto err_unreg_notifier;
-	}
+	/* Cover SENINF itself and any subdevs bound before/without .complete. */
+	mtk_seninf_register_subdev_nodes(priv);
 
 	return 0;
 
-err_unreg_notifier:
-	v4l2_async_nf_unregister(&priv->notifier);
+err_unreg_media:
+	media_device_unregister(&priv->media_dev);
 err_subdev_cleanup:
 	seninf_subdev_cleanup(priv);
 err_unreg_v4l2:
@@ -1396,7 +1460,20 @@ static int seninf_pm_resume(struct device *dev)
 		return ret;
 	}
 
+	/*
+	 * Both SENINF wrappers need their pixel clock open before the CSI-2
+	 * receivers can run. Reset leaves these bits clear and nothing else in
+	 * this driver sets them: the clock-lane FSM stays parked (LNRC_FSM=0x10)
+	 * and no SOT/SOF ever reaches the sensor TG.
+	 */
+	mtk_seninf_update(priv, SENINF_TOP_CTRL, SENINF_PCLK_EN, 1);
+	mtk_seninf_update(priv, SENINF_TOP_CTRL, SENINF2_PCLK_EN, 1);
+
 	mtk_seninf_csi2_setup_phy(priv);
+
+	dev_info(dev, "seninf: TOP_CTRL=0x%08x seninf_clk=%lu Hz\n",
+		 mtk_seninf_read(priv, SENINF_TOP_CTRL),
+		 priv->num_clks ? clk_get_rate(priv->clks[0].clk) : 0UL);
 
 	/*
 	 * The power-on default of the CAM mux crossbar is not a valid routing
@@ -1458,13 +1535,18 @@ static int seninf_probe(struct platform_device *pdev)
 
 	devm_pm_runtime_enable(dev);
 
-	return mtk_seninf_v4l2_register(priv);
+	ret = mtk_seninf_v4l2_register(priv);
+	if (!ret)
+		seninf_diag_priv = priv;
+	return ret;
 }
 
 static void seninf_remove(struct platform_device *pdev)
 {
 	struct mtk_seninf *priv = dev_get_drvdata(&pdev->dev);
 
+	if (seninf_diag_priv == priv)
+		seninf_diag_priv = NULL;
 	media_device_unregister(&priv->media_dev);
 	media_device_cleanup(&priv->media_dev);
 	v4l2_async_nf_unregister(&priv->notifier);

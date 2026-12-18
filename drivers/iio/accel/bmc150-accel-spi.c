@@ -11,12 +11,28 @@
 
 #include "bmc150-accel.h"
 
+static int mode_override = -1;
+module_param(mode_override, int, 0644);
+MODULE_PARM_DESC(mode_override, "Override SPI mode (0..3), -1 keeps the DT mode");
+
 static int bmc150_accel_probe(struct spi_device *spi)
 {
 	struct regmap *regmap;
 	const char *name = NULL;
 	enum bmc150_type type = BOSCH_UNKNOWN;
 	const struct spi_device_id *id = spi_get_device_id(spi);
+
+	if (mode_override >= 0 && mode_override <= 3) {
+		unsigned int old = spi->mode;
+		int r;
+
+		spi->mode &= ~(SPI_CPOL | SPI_CPHA);
+		spi->mode |= (mode_override & 1 ? SPI_CPHA : 0) |
+			     (mode_override & 2 ? SPI_CPOL : 0);
+		r = spi_setup(spi);
+		dev_err(&spi->dev, "SPI mode %#x -> %#x (%d)\n",
+			old, spi->mode, r);
+	}
 
 	regmap = devm_regmap_init_spi(spi, &bmc150_regmap_conf);
 	if (IS_ERR(regmap)) {

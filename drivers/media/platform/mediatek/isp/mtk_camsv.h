@@ -124,6 +124,7 @@ struct mtk_cam_dev {
 	struct mtk_cam_video_device vdev;
 	struct media_pad *seninf;
 	unsigned int sequence;
+	bool streaming;
 
 	/* protects buf_list and the hardware slot queue */
 	spinlock_t buf_list_lock;

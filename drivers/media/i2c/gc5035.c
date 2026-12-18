@@ -562,12 +562,13 @@ static int gc5035_power_on(struct device *dev)
 {
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct gc5035 *sensor = to_gc5035(sd);
+	struct clk *parent;
 	int ret;
 
 	/*
-	 * Vendor PASCALD_HLT_FRONT_GC5035 order: PDN low, RST low (3 ms),
-	 * DOVDD/DVDD/AVDD (1 ms each), MIPI switch high (done by pinctrl),
-	 * RST high (3 ms), PDN high (3 ms), then MCLK last (3 ms).
+	 * Vendor PASCALD_HLT_FRONT_GC5035 sequence: PDN low, RST low, then
+	 * DOVDD/DVDD/AVDD, MIPI switch high (pinctrl default), RST high,
+	 * PDN high, and only then MCLK.
 	 */
 	if (sensor->pwdn_gpio)
 		gpiod_set_value_cansleep(sensor->pwdn_gpio, 1);
@@ -577,13 +578,11 @@ static int gc5035_power_on(struct device *dev)
 	ret = regulator_enable(sensor->supplies[0].consumer);
 	if (ret)
 		return ret;
-	usleep_range(GC5035_SLEEP_US, GC5035_SLEEP_US + 500);
-
+	usleep_range(1000, 1500);
 	ret = regulator_enable(sensor->supplies[1].consumer);
 	if (ret)
 		goto err_dvdd;
-	usleep_range(GC5035_SLEEP_US, GC5035_SLEEP_US + 500);
-
+	usleep_range(1000, 1500);
 	ret = regulator_enable(sensor->supplies[2].consumer);
 	if (ret)
 		goto err_avdd;
@@ -591,17 +590,35 @@ static int gc5035_power_on(struct device *dev)
 
 	gpiod_set_value_cansleep(sensor->reset_gpio, 0);
 	usleep_range(3000, 3500);
-
 	if (sensor->pwdn_gpio) {
 		gpiod_set_value_cansleep(sensor->pwdn_gpio, 0);
 		usleep_range(3000, 3500);
 	}
 
+	/*
+	 * CMMCLK1 comes from topckgen CAMTG1_SEL only. The camsys CAMTG gate
+	 * runs off mm_ck (273 MHz) and is not in the sensor MCLK path; make
+	 * sure xclk is at 24 MHz before enabling it.
+	 */
+	ret = clk_set_rate(sensor->xclk, GC5035_DEFAULT_CLK_FREQ);
+	if (ret)
+		dev_warn(dev, "power_on: xclk set_rate ret=%d\n", ret);
 	ret = clk_prepare_enable(sensor->xclk);
 	if (ret)
 		goto err_clk;
 	usleep_range(3000, 3500);
 
+	parent = clk_get_parent(sensor->xclk);
+	dev_info(dev,
+		 "power_on: rails %d/%d/%d xclk=%lu parent=%lu reset=%d pwdn=%d\n",
+		 regulator_is_enabled(sensor->supplies[0].consumer),
+		 regulator_is_enabled(sensor->supplies[1].consumer),
+		 regulator_is_enabled(sensor->supplies[2].consumer),
+		 clk_get_rate(sensor->xclk),
+		 parent ? clk_get_rate(parent) : 0,
+		 gpiod_get_value_cansleep(sensor->reset_gpio),
+		 sensor->pwdn_gpio ?
+			 gpiod_get_value_cansleep(sensor->pwdn_gpio) : -1);
 	return 0;
 
 err_clk:
@@ -1143,6 +1160,7 @@ static int gc5035_probe(struct i2c_client *client)
 		return dev_err_probe(dev, PTR_ERR(sensor->xclk),
 				     "failed to get xclk\n");
 
+
 	ret = gc5035_get_regulators(dev, sensor);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to get regulators\n");
@@ -1187,6 +1205,12 @@ static int gc5035_probe(struct i2c_client *client)
 	ret = pm_runtime_resume_and_get(dev);
 	if (ret)
 		goto err_pm;
+
+	dev_info(dev, "probe: resume ret=%d xclk=%lu reset=%d pwdn=%d\n",
+		 ret, clk_get_rate(sensor->xclk),
+		 gpiod_get_value_cansleep(sensor->reset_gpio),
+		 sensor->pwdn_gpio ?
+			 gpiod_get_value_cansleep(sensor->pwdn_gpio) : -1);
 
 	ret = gc5035_identify(sensor);
 	pm_runtime_put_autosuspend(dev);
