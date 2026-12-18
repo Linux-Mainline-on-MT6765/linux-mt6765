@@ -385,9 +385,9 @@ static const struct mtk_mux top_muxes[] = {
 			CLK_CFG_0_SET, CLK_CFG_0_CLR, 24, 3, 31,
 			CLK_CFG_UPDATE, 3),
 	/* CLK_CFG_1 */
-	MUX_GATE_CLR_SET_UPD(CLK_TOP_MFG_SEL, "mfg_sel", mfg_parents, CLK_CFG_1,
-			CLK_CFG_1_SET, CLK_CFG_1_CLR, 0, 2, 7,
-			CLK_CFG_UPDATE, 4),
+	MUX_GATE_CLR_SET_UPD_FLAGS(CLK_TOP_MFG_SEL, "mfg_sel", mfg_parents,
+			CLK_CFG_1, CLK_CFG_1_SET, CLK_CFG_1_CLR, 0, 2, 7,
+			CLK_CFG_UPDATE, 4, CLK_SET_RATE_PARENT),
 	MUX_GATE_CLR_SET_UPD(CLK_TOP_ATB_SEL, "atb_sel", atb_parents, CLK_CFG_1,
 			CLK_CFG_1_SET, CLK_CFG_1_CLR, 8, 2, 15,
 			CLK_CFG_UPDATE, 5),
