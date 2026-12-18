@@ -28,7 +28,7 @@
 		linux,initrd-start = <0x51100000>;
 		linux,initrd-end = <0x5fffffff>;		
 		ranges;
-		bootargs = "console=simplefb console=tty0 console=ttyGS0 maxcpus=4 loglevel=7 clk_ignore_unused pd_ignore_unused";
+		bootargs = "console=simplefb console=tty0 console=ttyGS0 loglevel=7 clk_ignore_unused pd_ignore_unused";
 
 		/* Reuse LK's scanout; width excludes the 16 padding pixels. */
 		framebuffer@7eff0000 {
@@ -38,6 +38,7 @@
 			height = <1520>;
 			stride = <(736 * 4)>;
 			format = "a8r8g8b8";
+			status = "disabled";
 		};
 	};
 
@@ -552,8 +553,9 @@
 };
 
 &mmc0 {
+	reg = <0 0x11230000 0 0x1000>, <0 0x11cd0000 0 0x1000>;
 	status = "okay";
-
+	bus-width = <8>;
 	pinctrl-names = "default", "state_uhs";
 	pinctrl-0 = <&mmc0_pins_default>;
 	pinctrl-1 = <&mmc0_pins_uhs>;
@@ -562,8 +564,12 @@
 	non-removable;
 	vmmc-supply = <&mt6357_vemc_reg>;
 	vqmmc-supply = <&mt6357_vio18_reg>;
-
-	hs400-ds-delay = <0x12814>;
+	cap-mmc-highspeed;
+	mmc-hs200-1_8v;
+	mmc-hs400-1_8v;
+	mmc-ddr-1_8v;
+//	hs400-ds-delay = <0x12814>;
+	hs400-ds-delay = <0x12012>;
 };
 
 &mmc1 {
@@ -702,18 +708,21 @@
 		pins_clk {
 			pinmux = <PINMUX_GPIO124__FUNC_AUX2_MSDC0_CLK>;
 			drive-strength = <4>;
+			input-enable;
 			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
 		};
 
 		pins_ds {
 			pinmux = <PINMUX_GPIO131__FUNC_AUX2_MSDC0_DSL>;
 			drive-strength = <4>;
+			input-enable;
 			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
 		};
 
 		pins_rst {
 			pinmux = <PINMUX_GPIO133__FUNC_AUX2_MSDC0_RSTB>;
-			drive-strength = <3>;
+			drive-strength = <4>;
+			input-enable;
 			bias-pull-down = <MTK_PUPD_SET_R1R0_01>;
 		};
 	};
