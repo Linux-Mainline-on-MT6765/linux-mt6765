@@ -196,13 +196,20 @@ pvr_vm_mips_map(struct pvr_device *pvr_dev, struct pvr_fw_object *fw_obj)
 		WRITE_ONCE(mips_data->pt[pfn], pte);
 	}
 
+	/* Ensure PTE updates reach memory before flushing the TLB. */
+	wmb();
+
 	pvr_mmu_flush_request_all(pvr_dev);
+	WARN_ON(pvr_mmu_flush_exec(pvr_dev, true));
 
 	return 0;
 
 err_unmap_pages:
 	while (--pfn >= start_pfn)
 		WRITE_ONCE(mips_data->pt[pfn], 0);
+
+	/* Ensure cleared PTEs reach memory before flushing the TLB. */
+	wmb();
 
 	pvr_mmu_flush_request_all(pvr_dev);
 	WARN_ON(pvr_mmu_flush_exec(pvr_dev, true));
@@ -231,6 +238,9 @@ pvr_vm_mips_unmap(struct pvr_device *pvr_dev, struct pvr_fw_object *fw_obj)
 
 	for (u32 pfn = start_pfn; pfn < end_pfn; pfn++)
 		WRITE_ONCE(mips_data->pt[pfn], 0);
+
+	/* Ensure cleared PTEs reach memory before flushing the TLB. */
+	wmb();
 
 	pvr_mmu_flush_request_all(pvr_dev);
 	WARN_ON(pvr_mmu_flush_exec(pvr_dev, true));

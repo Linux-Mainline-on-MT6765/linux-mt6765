@@ -564,9 +564,14 @@ pvr_free_list_reconstruct(struct pvr_device *pvr_dev, u32 freelist_id)
 	struct pvr_free_list_node *free_list_node;
 	struct rogue_fwif_freelist *fw_data;
 	struct pvr_hwrt_data *hwrt_data;
+	u32 fw_addr = 0;
 
-	if (!free_list)
+	if (!free_list) {
+		drm_warn(from_pvr_device(pvr_dev),
+			 "Reconstruction requested for unknown freelist ID=%u\n",
+			 freelist_id);
 		return;
+	}
 
 	mutex_lock(&free_list->lock);
 
@@ -583,9 +588,32 @@ pvr_free_list_reconstruct(struct pvr_device *pvr_dev, u32 freelist_id)
 	free_list->current_pages -= free_list->ready_pages;
 
 	fw_data = free_list->fw_data;
-	fw_data->current_stack_top = fw_data->current_pages - 1;
+	pvr_fw_object_get_fw_addr(free_list->fw_obj, &fw_addr);
+	if (fw_data->max_pages == 0 || fw_data->current_pages == 0 ||
+	    fw_data->freelist_dev_addr == 0 || fw_data->current_dev_addr == 0 ||
+	    fw_data->freelist_id != free_list->fw_id) {
+		drm_warn(from_pvr_device(pvr_dev),
+			 "Corrupt freelist FW data at 0x%08x (ID=%u): cpu fw_data{id=%u cur=%u max=%u grow=%u ready=%u fl=0x%llx cur_addr=0x%llx top=%u alloc=%u mmu=%u} host{cur=%u max=%u grow=%u ready=%u gpu=0x%llx}\n",
+			 fw_addr, freelist_id,
+			 fw_data->freelist_id, fw_data->current_pages,
+			 fw_data->max_pages, fw_data->grow_pages,
+			 fw_data->ready_pages,
+			 (unsigned long long)fw_data->freelist_dev_addr,
+			 (unsigned long long)fw_data->current_dev_addr,
+			 fw_data->current_stack_top,
+			 fw_data->allocated_page_count,
+			 fw_data->allocated_mmu_page_count,
+			 free_list->current_pages, free_list->max_pages,
+			 free_list->grow_pages, free_list->ready_pages,
+			 (unsigned long long)free_list->free_list_gpu_addr);
+	}
+
+	fw_data->current_stack_top = fw_data->current_pages ?
+				     fw_data->current_pages - 1 : 0;
 	fw_data->allocated_page_count = 0;
 	fw_data->allocated_mmu_page_count = 0;
+	/* Ensure reconstructed freelist metadata is visible before HWRT reset. */
+	wmb();
 
 	/* Reset the state of any associated HWRTs. */
 	list_for_each_entry(hwrt_data, &free_list->hwrt_list, freelist_node) {
