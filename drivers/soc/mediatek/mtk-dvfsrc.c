@@ -868,7 +868,8 @@ static int dvfsrc_legacy_start_mt6765(struct mtk_dvfsrc *dvfsrc)
 	long status;
 	u32 i;
 
-	if (!of_machine_is_compatible("lenovo,tab-m10-fhd-plus"))
+	if (!of_machine_is_compatible("lenovo,tab-m10-fhd-plus") &&
+	    !of_machine_is_compatible("lenovo,tbx306x"))
 		return -ENODEV;
 
 	arm_smccc_smc(MTK_SIP_SPM_VCOREFS_ARGS, SPM_VCOREFS_INIT,
