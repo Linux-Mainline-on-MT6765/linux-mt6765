@@ -1525,7 +1525,8 @@ static int mtk_iommu_probe(struct platform_device *pdev)
 	data->dev = dev;
 	data->plat_data = of_device_get_match_data(dev);
 	if (of_device_is_compatible(dev->of_node, "mediatek,mt6765-m4u") &&
-	    of_machine_is_compatible("lenovo,tab-m10-fhd-plus"))
+	    (of_machine_is_compatible("lenovo,tab-m10-fhd-plus") ||
+	     of_machine_is_compatible("lenovo,tbx306x")))
 		data->plat_data = &mt6765_tb_data;
 
 	/* Protect memory. HW will access here while translation fault.*/
