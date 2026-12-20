@@ -2389,3 +2389,12 @@
 	clocks = <&apmixed CLK_APMIXED_SSUSB26M>,
 		 <&topckgen CLK_TOP_USB20_48M_EN>;
 };
+
+/*
+ * vcodecsys gates are inside this domain and depend on runtime PM.
+ * Use the external selector for the domain's noirq power transitions.
+ */
+&vcodec_pd {
+	clocks = <&topckgen CLK_TOP_MM_SEL>;
+	clock-names = "mm";
+};
