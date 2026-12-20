@@ -1788,6 +1788,32 @@ void bmc150_accel_core_remove(struct device *dev)
 }
 EXPORT_SYMBOL_NS_GPL(bmc150_accel_core_remove, "IIO_BMC150");
 
+#ifdef CONFIG_PM
+static int bmc150_accel_wake(struct bmc150_accel_data *data)
+{
+	unsigned int mode;
+	int attempt, ret;
+
+	for (attempt = 0; attempt < 2; attempt++) {
+		ret = bmc150_accel_set_mode(data, BMC150_ACCEL_SLEEP_MODE_NORMAL,
+					    0);
+		if (ret)
+			return ret;
+
+		/* Register access before settling can abort the wake-up. */
+		usleep_range(2000, 3000);
+		ret = regmap_read(data->regmap, BMC150_ACCEL_REG_PMU_LPW, &mode);
+		if (ret)
+			return ret;
+
+		if (!(mode & BMC150_ACCEL_PMU_MODE_MASK))
+			return 0;
+	}
+
+	return -ETIMEDOUT;
+}
+#endif
+
 #ifdef CONFIG_PM_SLEEP
 static int bmc150_accel_suspend(struct device *dev)
 {
@@ -1805,11 +1831,15 @@ static int bmc150_accel_resume(struct device *dev)
 {
 	struct iio_dev *indio_dev = dev_get_drvdata(dev);
 	struct bmc150_accel_data *data = iio_priv(indio_dev);
+	int ret;
 
 	mutex_lock(&data->mutex);
-	bmc150_accel_set_mode(data, BMC150_ACCEL_SLEEP_MODE_NORMAL, 0);
-	bmc150_accel_fifo_set_mode(data);
+	ret = bmc150_accel_wake(data);
+	if (!ret)
+		ret = bmc150_accel_fifo_set_mode(data);
 	mutex_unlock(&data->mutex);
+	if (ret)
+		return ret;
 
 	if (data->resume_callback)
 		data->resume_callback(dev);
@@ -1836,29 +1866,12 @@ static int bmc150_accel_runtime_resume(struct device *dev)
 {
 	struct iio_dev *indio_dev = dev_get_drvdata(dev);
 	struct bmc150_accel_data *data = iio_priv(indio_dev);
-	unsigned int rb;
 	int ret;
 	int sleep_val;
 
-	ret = bmc150_accel_set_mode(data, BMC150_ACCEL_SLEEP_MODE_NORMAL, 0);
-	if (ret < 0)
+	ret = bmc150_accel_wake(data);
+	if (ret)
 		return ret;
-
-	/*
-	 * The sensor needs a settling time after the wake-up write before
-	 * any further register access; a premature read aborts the wake-up
-	 * and leaves the chip suspended.  Verify the mode after the delay
-	 * and retry once if the write was lost.
-	 */
-	usleep_range(2000, 3000);
-	regmap_read(data->regmap, BMC150_ACCEL_REG_PMU_LPW, &rb);
-	if (rb & 0x80) {
-		ret = bmc150_accel_set_mode(data,
-					    BMC150_ACCEL_SLEEP_MODE_NORMAL, 0);
-		if (ret < 0)
-			return ret;
-		usleep_range(2000, 3000);
-	}
 
 	ret = bmc150_accel_fifo_set_mode(data);
 	if (ret < 0)
