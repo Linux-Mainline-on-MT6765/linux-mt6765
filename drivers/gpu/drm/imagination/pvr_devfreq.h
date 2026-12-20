@@ -31,6 +31,15 @@ struct pvr_devfreq {
 	/** @gov_data: simple_ondemand governor parameters. */
 	struct devfreq_simple_ondemand_data gov_data;
 
+	/** @fw_boot_id: Updated when the firmware boots again. */
+	u32 fw_boot_id;
+
+	/** @notified_boot_id: Firmware boot associated with @notified_freq. */
+	u32 notified_boot_id;
+
+	/** @notified_freq: Acknowledged firmware clock rate, or zero. */
+	unsigned long notified_freq;
+
 	/** @time: Busy/idle time accounting. */
 	struct {
 		/** @time.last_update: Time of the last utilization update. */
@@ -57,6 +66,7 @@ void pvr_devfreq_fini(struct pvr_device *pvr_dev);
 
 void pvr_devfreq_suspend(struct pvr_device *pvr_dev);
 void pvr_devfreq_resume(struct pvr_device *pvr_dev);
+void pvr_devfreq_fw_booted(struct pvr_device *pvr_dev);
 
 void pvr_devfreq_job_busy(struct pvr_job *job);
 void pvr_devfreq_job_idle(struct pvr_job *job);
@@ -75,6 +85,10 @@ static inline void pvr_devfreq_suspend(struct pvr_device *pvr_dev)
 }
 
 static inline void pvr_devfreq_resume(struct pvr_device *pvr_dev)
+{
+}
+
+static inline void pvr_devfreq_fw_booted(struct pvr_device *pvr_dev)
 {
 }
 

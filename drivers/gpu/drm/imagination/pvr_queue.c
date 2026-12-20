@@ -567,17 +567,12 @@ pvr_queue_prepare_job(struct drm_sched_job *sched_job,
 	struct pvr_queue *queue = container_of(s_entity, struct pvr_queue, entity);
 	struct dma_fence *internal_dep = NULL;
 
-	if (job->type == DRM_PVR_JOB_TYPE_FRAGMENT && job->paired_job) {
-		/*
-		 * This will be called on a paired fragment job after being submitted
-		 * to the firmware as part of the paired geometry job's submission.
-		 * We can tell if this is the case and bail early from whether run_job()
-		 * has been called on the geometry job, which would issue a pm ref on
-		 * this job as well.
-		 */
-		if (job->has_pm_ref)
-			return NULL;
-	}
+	/*
+	 * A paired fragment waits for its geometry job to be scheduled. The
+	 * geometry job owns both submission and failure of the pair.
+	 */
+	if (job->type == DRM_PVR_JOB_TYPE_FRAGMENT && job->paired_job)
+		return NULL;
 
 	/*
 	 * Initialize the done_fence, so we can signal it. This must be done
@@ -772,13 +767,15 @@ static struct dma_fence *pvr_queue_run_job(struct drm_sched_job *sched_job)
 		return ERR_PTR(-EINVAL);
 
 	err = pvr_job_get_pm_ref(job);
-	if (WARN_ON(err))
-		return ERR_PTR(err);
+	if (err)
+		goto err_release_slot;
 
 	if (job->paired_job) {
 		err = pvr_job_get_pm_ref(job->paired_job);
-		if (WARN_ON(err))
-			return ERR_PTR(err);
+		if (err) {
+			pvr_job_release_pm_ref(job);
+			goto err_release_slot;
+		}
 	}
 
 	/* Submit our job to the CCCB */
@@ -819,6 +816,21 @@ static struct dma_fence *pvr_queue_run_job(struct drm_sched_job *sched_job)
 	}
 
 	return dma_fence_get(job->done_fence);
+
+err_release_slot:
+	/* prepare_job() reserved the slot, but no command reached the FW. */
+	pvr_kccb_release_slot(pvr_dev);
+
+	if (job->paired_job) {
+		struct dma_fence *done = job->paired_job->done_fence;
+
+		if (!WARN_ON(!done->ops)) {
+			dma_fence_set_error(done, err);
+			dma_fence_signal(done);
+		}
+	}
+
+	return ERR_PTR(err);
 }
 
 static void pvr_queue_stop(struct pvr_queue *queue, struct pvr_job *bad_job)

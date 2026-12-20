@@ -11,10 +11,10 @@
 
 int pvr_watchdog_init(struct pvr_device *pvr_dev);
 void pvr_watchdog_fini(struct pvr_device *pvr_dev);
+void pvr_power_idle_retry_pause(struct pvr_device *pvr_dev);
+void pvr_power_idle_retry_unpause(struct pvr_device *pvr_dev);
 
 void pvr_device_lost(struct pvr_device *pvr_dev);
-
-bool pvr_power_is_idle(struct pvr_device *pvr_dev);
 
 int pvr_power_device_suspend(struct device *dev);
 int pvr_power_device_resume(struct device *dev);

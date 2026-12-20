@@ -277,6 +277,9 @@ struct pvr_device {
 	 */
 	struct delayed_work idle_retry;
 
+	/** @idle_retry_paused: Idle checks are stopped for sleep or teardown. */
+	bool idle_retry_paused;
+
 	/**
 	 * @kccb: Circular buffer for communications with firmware.
 	 */
