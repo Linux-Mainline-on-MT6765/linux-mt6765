@@ -7,7 +7,7 @@ $schema: http://devicetree.org/meta-schemas/core.yaml#
 title: MediaTek MT6765 audio gate clocks
 
 maintainers:
-  - Yassin D. <yassin@example.com>
+  - Yassin D. <yassinrsocial@proton.me>
 
 description:
   The MT6765 audio gate bank lives in the AFE register window at

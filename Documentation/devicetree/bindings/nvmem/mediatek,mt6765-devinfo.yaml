@@ -14,7 +14,7 @@ description: |
   eFuse controller node itself stays untouched.
 
 maintainers:
-  - Yassin D. <yassin@example.com>
+  - Yassin D. <yassinrsocial@proton.me>
 
 allOf:
   - $ref: nvmem.yaml#
