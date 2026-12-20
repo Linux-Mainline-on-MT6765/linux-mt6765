@@ -22,11 +22,11 @@ struct mtk_ccifreq_platform_data {
 
 struct mtk_ccifreq_drv {
 	struct device *dev;
-	struct devfreq *devfreq;
 	struct regulator *proc_reg;
 	struct regulator *sram_reg;
 	struct clk *cci_clk;
 	struct clk *inter_clk;
+	struct clk *pll_clk;
 	int inter_voltage;
 	unsigned long pre_freq;
 	/* Avoid race condition for regulators between notify and policy */
@@ -126,24 +126,21 @@ static int mtk_ccifreq_target(struct device *dev, unsigned long *freq,
 			      u32 flags)
 {
 	struct mtk_ccifreq_drv *drv = dev_get_drvdata(dev);
-	struct clk *cci_pll;
 	struct dev_pm_opp *opp;
-	unsigned long opp_rate;
+	unsigned long opp_rate, prev_freq;
+	bool was_on_pll;
 	int voltage, pre_voltage, inter_voltage, target_voltage, ret;
 
 	if (!drv)
 		return -EINVAL;
 
-	if (drv->pre_freq == *freq)
-		return 0;
-
 	mutex_lock(&drv->reg_lock);
 
 	inter_voltage = drv->inter_voltage;
-	cci_pll = clk_get_parent(drv->cci_clk);
+	was_on_pll = clk_is_match(clk_get_parent(drv->cci_clk), drv->pll_clk);
 
 	opp_rate = *freq;
-	opp = devfreq_recommended_opp(dev, &opp_rate, 1);
+	opp = devfreq_recommended_opp(dev, &opp_rate, flags);
 	if (IS_ERR(opp)) {
 		dev_err(dev, "failed to find opp for freq: %ld\n", opp_rate);
 		ret = PTR_ERR(opp);
@@ -152,6 +149,12 @@ static int mtk_ccifreq_target(struct device *dev, unsigned long *freq,
 
 	voltage = dev_pm_opp_get_voltage(opp);
 	dev_pm_opp_put(opp);
+
+	if (was_on_pll && drv->pre_freq == opp_rate) {
+		*freq = opp_rate;
+		ret = 0;
+		goto out_unlock;
+	}
 
 	pre_voltage = regulator_get_voltage(drv->proc_reg);
 	if (pre_voltage < 0) {
@@ -177,20 +180,22 @@ static int mtk_ccifreq_target(struct device *dev, unsigned long *freq,
 		goto out_restore_voltage;
 	}
 
-	/* set the original clock to target rate. */
-	ret = clk_set_rate(cci_pll, *freq);
+	/* No OPP describes the running clock while using the intermediate. */
+	prev_freq = drv->pre_freq;
+	drv->pre_freq = 0;
+	ret = clk_set_rate(drv->pll_clk, opp_rate);
 	if (ret) {
 		dev_err(dev, "failed to set cci pll rate: %d\n", ret);
-		clk_set_parent(drv->cci_clk, cci_pll);
+		if (!was_on_pll || clk_set_parent(drv->cci_clk, drv->pll_clk))
+			goto out_inter_voltage;
+		drv->pre_freq = prev_freq;
 		goto out_restore_voltage;
 	}
 
-	/* switch the cci clock back to the original clock source. */
-	ret = clk_set_parent(drv->cci_clk, cci_pll);
+	ret = clk_set_parent(drv->cci_clk, drv->pll_clk);
 	if (ret) {
-		dev_err(dev, "failed to re-parent cci clock\n");
-		mtk_ccifreq_set_voltage(drv, inter_voltage);
-		goto out_unlock;
+		dev_err(dev, "failed to restore cci pll parent: %d\n", ret);
+		goto out_inter_voltage;
 	}
 
 	/*
@@ -205,10 +210,16 @@ static int mtk_ccifreq_target(struct device *dev, unsigned long *freq,
 		}
 	}
 
-	drv->pre_freq = *freq;
+	drv->pre_freq = opp_rate;
+	*freq = opp_rate;
 	mutex_unlock(&drv->reg_lock);
 
 	return 0;
+
+out_inter_voltage:
+	if (mtk_ccifreq_set_voltage(drv, inter_voltage))
+		dev_err(dev, "failed to retain intermediate voltage\n");
+	goto out_unlock;
 
 out_restore_voltage:
 	mtk_ccifreq_set_voltage(drv, pre_voltage);
@@ -246,11 +257,40 @@ static struct devfreq_dev_profile mtk_ccifreq_profile = {
 	.target = mtk_ccifreq_target,
 };
 
+static void mtk_ccifreq_disable_regulator(void *data)
+{
+	regulator_disable(data);
+}
+
+static int mtk_ccifreq_enable_regulator(struct device *dev, struct regulator *reg)
+{
+	int ret;
+
+	ret = regulator_enable(reg);
+	if (ret)
+		return ret;
+
+	return devm_add_action_or_reset(dev, mtk_ccifreq_disable_regulator, reg);
+}
+
+static void mtk_ccifreq_disable_clock(void *data)
+{
+	clk_disable_unprepare(data);
+}
+
+static void mtk_ccifreq_unregister_opp_notifier(void *data)
+{
+	struct mtk_ccifreq_drv *drv = data;
+
+	dev_pm_opp_unregister_notifier(drv->dev, &drv->opp_nb);
+}
+
 static int mtk_ccifreq_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct mtk_ccifreq_drv *drv;
 	struct devfreq_passive_data *passive_data;
+	struct devfreq *devfreq;
 	struct dev_pm_opp *opp;
 	unsigned long rate, opp_volt;
 	int ret;
@@ -260,50 +300,47 @@ static int mtk_ccifreq_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	drv->dev = dev;
-	drv->soc_data = (const struct mtk_ccifreq_platform_data *)
-				of_device_get_match_data(&pdev->dev);
+	drv->soc_data = of_device_get_match_data(dev);
 	mutex_init(&drv->reg_lock);
 	platform_set_drvdata(pdev, drv);
 
 	drv->cci_clk = devm_clk_get(dev, "cci");
-	if (IS_ERR(drv->cci_clk)) {
-		ret = PTR_ERR(drv->cci_clk);
-		return dev_err_probe(dev, ret, "failed to get cci clk\n");
-	}
+	if (IS_ERR(drv->cci_clk))
+		return dev_err_probe(dev, PTR_ERR(drv->cci_clk),
+				     "failed to get cci clk\n");
 
 	drv->inter_clk = devm_clk_get(dev, "intermediate");
-	if (IS_ERR(drv->inter_clk)) {
-		ret = PTR_ERR(drv->inter_clk);
-		return dev_err_probe(dev, ret,
+	if (IS_ERR(drv->inter_clk))
+		return dev_err_probe(dev, PTR_ERR(drv->inter_clk),
 				     "failed to get intermediate clk\n");
-	}
+
+	/* Keep the boot PLL even if a failed transition leaves the mux parked. */
+	drv->pll_clk = clk_get_parent(drv->cci_clk);
+	if (!drv->pll_clk)
+		return dev_err_probe(dev, -EPROBE_DEFER, "CCI PLL not available\n");
+	if (clk_is_match(drv->pll_clk, drv->inter_clk))
+		return dev_err_probe(dev, -EINVAL, "CCI boot parent is the intermediate clock\n");
 
 	drv->proc_reg = devm_regulator_get_optional(dev, "proc");
-	if (IS_ERR(drv->proc_reg)) {
-		ret = PTR_ERR(drv->proc_reg);
-		return dev_err_probe(dev, ret,
+	if (IS_ERR(drv->proc_reg))
+		return dev_err_probe(dev, PTR_ERR(drv->proc_reg),
 				     "failed to get proc regulator\n");
-	}
 
-	ret = regulator_enable(drv->proc_reg);
-	if (ret) {
-		dev_err(dev, "failed to enable proc regulator\n");
-		return ret;
-	}
+	ret = mtk_ccifreq_enable_regulator(dev, drv->proc_reg);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to enable proc regulator\n");
 
 	drv->sram_reg = devm_regulator_get_optional(dev, "sram");
 	if (IS_ERR(drv->sram_reg)) {
 		ret = PTR_ERR(drv->sram_reg);
-		if (ret == -EPROBE_DEFER)
-			goto out_free_resources;
+		if (ret != -ENODEV)
+			return dev_err_probe(dev, ret, "failed to get sram regulator\n");
 
 		drv->sram_reg = NULL;
 	} else {
-		ret = regulator_enable(drv->sram_reg);
-		if (ret) {
-			dev_err(dev, "failed to enable sram regulator\n");
-			goto out_free_resources;
-		}
+		ret = mtk_ccifreq_enable_regulator(dev, drv->sram_reg);
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to enable sram regulator\n");
 	}
 
 	/*
@@ -317,96 +354,50 @@ static int mtk_ccifreq_probe(struct platform_device *pdev)
 
 	ret = clk_prepare_enable(drv->cci_clk);
 	if (ret)
-		goto out_free_resources;
+		return dev_err_probe(dev, ret, "failed to enable cci clk\n");
+	ret = devm_add_action_or_reset(dev, mtk_ccifreq_disable_clock, drv->cci_clk);
+	if (ret)
+		return ret;
 
-	ret = dev_pm_opp_of_add_table(dev);
-	if (ret) {
-		dev_err(dev, "failed to add opp table: %d\n", ret);
-		goto out_disable_cci_clk;
-	}
+	ret = devm_pm_opp_of_add_table(dev);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to add opp table\n");
 
 	rate = clk_get_rate(drv->inter_clk);
 	opp = dev_pm_opp_find_freq_ceil(dev, &rate);
-	if (IS_ERR(opp)) {
-		ret = PTR_ERR(opp);
-		dev_err(dev, "failed to get intermediate opp: %d\n", ret);
-		goto out_remove_opp_table;
-	}
+	if (IS_ERR(opp))
+		return dev_err_probe(dev, PTR_ERR(opp), "failed to get intermediate opp\n");
 	drv->inter_voltage = dev_pm_opp_get_voltage(opp);
 	dev_pm_opp_put(opp);
 
 	rate = U32_MAX;
-	opp = dev_pm_opp_find_freq_floor(drv->dev, &rate);
-	if (IS_ERR(opp)) {
-		dev_err(dev, "failed to get opp\n");
-		ret = PTR_ERR(opp);
-		goto out_remove_opp_table;
-	}
+	opp = dev_pm_opp_find_freq_floor(dev, &rate);
+	if (IS_ERR(opp))
+		return dev_err_probe(dev, PTR_ERR(opp), "failed to get highest opp\n");
 
 	opp_volt = dev_pm_opp_get_voltage(opp);
 	dev_pm_opp_put(opp);
 	ret = mtk_ccifreq_set_voltage(drv, opp_volt);
-	if (ret) {
-		dev_err(dev, "failed to scale to highest voltage %lu in proc_reg\n",
-			opp_volt);
-		goto out_remove_opp_table;
-	}
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to scale to highest voltage %lu\n",
+				     opp_volt);
 
 	passive_data = devm_kzalloc_obj(dev, *passive_data);
-	if (!passive_data) {
-		ret = -ENOMEM;
-		goto out_remove_opp_table;
-	}
+	if (!passive_data)
+		return -ENOMEM;
 
 	passive_data->parent_type = CPUFREQ_PARENT_DEV;
-	drv->devfreq = devm_devfreq_add_device(dev, &mtk_ccifreq_profile,
-					       DEVFREQ_GOV_PASSIVE,
-					       passive_data);
-	if (IS_ERR(drv->devfreq)) {
-		ret = dev_err_probe(dev, PTR_ERR(drv->devfreq),
-				    "failed to add devfreq device\n");
-		if (ret != -EPROBE_DEFER)
-			ret = -EPROBE_DEFER;
-		goto out_remove_opp_table;
-	}
+	devfreq = devm_devfreq_add_device(dev, &mtk_ccifreq_profile,
+					  DEVFREQ_GOV_PASSIVE, passive_data);
+	if (IS_ERR(devfreq))
+		return dev_err_probe(dev, PTR_ERR(devfreq), "failed to add devfreq device\n");
 
 	drv->opp_nb.notifier_call = mtk_ccifreq_opp_notifier;
 	ret = dev_pm_opp_register_notifier(dev, &drv->opp_nb);
-	if (ret) {
-		dev_err(dev, "failed to register opp notifier: %d\n", ret);
-		goto out_remove_opp_table;
-	}
-	return 0;
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to register opp notifier\n");
 
-out_remove_opp_table:
-	dev_pm_opp_of_remove_table(dev);
-
-out_disable_cci_clk:
-	clk_disable_unprepare(drv->cci_clk);
-
-out_free_resources:
-	if (regulator_is_enabled(drv->proc_reg))
-		regulator_disable(drv->proc_reg);
-	if (!IS_ERR_OR_NULL(drv->sram_reg) &&
-	    regulator_is_enabled(drv->sram_reg))
-		regulator_disable(drv->sram_reg);
-
-	return ret;
-}
-
-static void mtk_ccifreq_remove(struct platform_device *pdev)
-{
-	struct device *dev = &pdev->dev;
-	struct mtk_ccifreq_drv *drv;
-
-	drv = platform_get_drvdata(pdev);
-
-	dev_pm_opp_unregister_notifier(dev, &drv->opp_nb);
-	dev_pm_opp_of_remove_table(dev);
-	clk_disable_unprepare(drv->cci_clk);
-	regulator_disable(drv->proc_reg);
-	if (drv->sram_reg)
-		regulator_disable(drv->sram_reg);
+	return devm_add_action_or_reset(dev, mtk_ccifreq_unregister_opp_notifier, drv);
 }
 
 static const struct mtk_ccifreq_platform_data mt6765_platform_data = {
@@ -441,7 +432,6 @@ MODULE_DEVICE_TABLE(of, mtk_ccifreq_machines);
 
 static struct platform_driver mtk_ccifreq_platdrv = {
 	.probe	= mtk_ccifreq_probe,
-	.remove = mtk_ccifreq_remove,
 	.driver = {
 		.name = "mtk-ccifreq",
 		.of_match_table = mtk_ccifreq_machines,
