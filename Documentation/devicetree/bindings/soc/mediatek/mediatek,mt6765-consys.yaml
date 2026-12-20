@@ -7,21 +7,21 @@ $schema: http://devicetree.org/meta-schemas/core.yaml#
 title: MediaTek MT6765 CONNSYS
 
 maintainers:
-  - Yassin D. <yassin@example.com>
+  - Yassin D. <yassinrsocial@proton.me>
 
 description: |
   The MT6765 CONNSYS block provides the shared Wi-Fi, Bluetooth, FM and
-  GPS subsystem.  The ten register windows below are the stock MT6765
-  layout and must stay in this order.  The block is powered from the
-  MT6765 CONN generic power domain and its MCU reset is provided by TOPRGU.
+  GPS subsystem. Register windows are ordered according to the hardware
+  interface used by the board. The block is powered by the CONN domain.
 
 properties:
   compatible:
     const: mediatek,mt6765-consys
 
   reg:
-    maxItems: 10
-    description: CONNSYS register windows in the stock MT6765 order.
+    minItems: 10
+    maxItems: 13
+    description: CONNSYS register windows in hardware interface order.
 
   reg-names:
     items:
@@ -44,14 +44,21 @@ properties:
     maxItems: 1
 
   clocks:
+    minItems: 1
     maxItems: 4
 
   clock-names:
-    items:
-      - const: btif
-      - const: md2-26m
-      - const: md2-32k
-      - const: mdpll-26m
+    oneOf:
+      - const: conn
+      - items:
+          - const: btif
+          - const: md2-26m
+          - const: md2-32k
+          - const: mdpll-26m
+
+  pmic:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Legacy phandle to the PMIC.
 
   pinctrl-names:
     description: |
@@ -91,19 +98,51 @@ properties:
   vcn33-wifi-supply:
     description: 3.3 V Wi-Fi PA supply.
 
+  vcn33_bt-supply:
+    description: Legacy 3.3 V Bluetooth PA supply.
+
+  mediatek,adie-pinmux-base:
+    $ref: /schemas/types.yaml#/definitions/uint64
+    description: Analog die pin mux register address.
+
+  mediatek,adie-drv-base:
+    $ref: /schemas/types.yaml#/definitions/uint64
+    description: Analog die drive strength register address.
+
+  '#address-cells':
+    const: 2
+
+  '#size-cells':
+    const: 2
+
 required:
   - compatible
   - reg
-  - reg-names
   - interrupts
-  - power-domains
-  - clocks
-  - clock-names
-  - resets
-  - reset-names
-  - vcn18-supply
-  - vcn28-supply
-  - vcn33-bt-supply
-  - vcn33-wifi-supply
+
+allOf:
+  - if:
+      not:
+        required:
+          - pmic
+    then:
+      required:
+        - power-domains
+        - vcn18-supply
+        - vcn28-supply
+  - if:
+      required:
+        - reg-names
+    then:
+      properties:
+        reg:
+          maxItems: 10
+      required:
+        - clocks
+        - clock-names
+        - resets
+        - reset-names
+        - vcn33-bt-supply
+        - vcn33-wifi-supply
 
 additionalProperties: false
