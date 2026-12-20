@@ -1511,11 +1511,16 @@ err_devfreq_fini:
 	pvr_devfreq_fini(pvr_dev);
 
 err_device_fini:
+	pvr_watchdog_fini(pvr_dev);
+	pm_runtime_barrier(&plat_dev->dev);
+	pm_runtime_suspend(&plat_dev->dev);
 	pvr_device_fini(pvr_dev);
+	goto err_queue_fini;
 
 err_watchdog_fini:
 	pvr_watchdog_fini(pvr_dev);
 
+err_queue_fini:
 	pvr_queue_device_fini(pvr_dev);
 
 err_context_fini:
@@ -1539,18 +1544,13 @@ static void pvr_remove(struct platform_device *plat_dev)
 
 	pvr_devfreq_fini(pvr_dev);
 
+	/* Drain prior observers and prevent new idle checks before FW teardown. */
+	pvr_watchdog_fini(pvr_dev);
+	pm_runtime_barrier(drm_dev->dev);
 	pm_runtime_suspend(drm_dev->dev);
-
-	/*
-	 * Stop the autosuspend retry before the firmware structures are torn
-	 * down: the worker dereferences fw_dev.fwif_sysdata through
-	 * pvr_power_is_idle().
-	 */
-	cancel_delayed_work_sync(&pvr_dev->idle_retry);
 
 	pvr_device_fini(pvr_dev);
 	drm_dev_unplug(drm_dev);
-	pvr_watchdog_fini(pvr_dev);
 	pvr_queue_device_fini(pvr_dev);
 	pvr_context_device_fini(pvr_dev);
 	pvr_power_domains_fini(pvr_dev);
@@ -1595,12 +1595,13 @@ static int pvr_pm_suspend(struct device *dev)
 	int err;
 
 	pvr_devfreq_suspend(pvr_dev);
-
-	cancel_delayed_work_sync(&pvr_dev->idle_retry);
+	pvr_power_idle_retry_pause(pvr_dev);
 
 	err = pm_runtime_force_suspend(dev);
 	if (err) {
 		pvr_devfreq_resume(pvr_dev);
+		pvr_power_idle_retry_unpause(pvr_dev);
+		pm_request_idle(dev);
 		return err;
 	}
 
@@ -1615,10 +1616,12 @@ static int pvr_pm_resume(struct device *dev)
 	int err;
 
 	err = pm_runtime_force_resume(dev);
+	pvr_power_idle_retry_unpause(pvr_dev);
 	if (err)
 		return err;
 
 	pvr_devfreq_resume(pvr_dev);
+	pm_request_idle(dev);
 
 	return 0;
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only OR MIT
 /* Copyright (c) 2023 Imagination Technologies Ltd. */
 
+#include "pvr_devfreq.h"
 #include "pvr_device.h"
 #include "pvr_fw.h"
 #include "pvr_fw_startstop.h"
@@ -141,6 +142,8 @@ pvr_power_fw_enable(struct pvr_device *pvr_dev, bool rpm_resume)
 		goto out;
 	}
 
+	pvr_devfreq_fw_booted(pvr_dev);
+
 	queue_delayed_work(pvr_dev->sched_wq, &pvr_dev->watchdog.work,
 			   msecs_to_jiffies(WATCHDOG_TIME_MS));
 
@@ -153,7 +156,7 @@ out:
 	return err;
 }
 
-bool
+static bool
 pvr_power_is_idle(struct pvr_device *pvr_dev)
 {
 	/*
@@ -185,15 +188,18 @@ pvr_watchdog_kccb_stalled(struct pvr_device *pvr_dev)
 			return true;
 		}
 	} else if (pvr_dev->watchdog.old_kccb_cmds_executed == kccb_cmds_executed) {
-		bool has_active_contexts;
+		bool has_active_queues;
+
+		/* An idle KCCB breaks the run of consecutive stall samples. */
+		pvr_dev->watchdog.kccb_stall_count = 0;
 
 		mutex_lock(&pvr_dev->queues.lock);
-		has_active_contexts = list_empty(&pvr_dev->queues.active);
+		has_active_queues = !list_empty(&pvr_dev->queues.active);
 		mutex_unlock(&pvr_dev->queues.lock);
 
-		if (has_active_contexts) {
+		if (has_active_queues) {
 			/* Send a HEALTH_CHECK command so we can verify FW is still alive. */
-			struct rogue_fwif_kccb_cmd health_check_cmd;
+			struct rogue_fwif_kccb_cmd health_check_cmd = {};
 
 			health_check_cmd.cmd_type = ROGUE_FWIF_KCCB_CMD_HEALTH_CHECK;
 
@@ -434,6 +440,31 @@ err_drm_dev_exit:
 	return err;
 }
 
+enum pvr_idle_state {
+	PVR_IDLE_UNAVAILABLE,
+	PVR_IDLE_BUSY,
+	PVR_IDLE_READY,
+};
+
+static enum pvr_idle_state pvr_power_check_idle(struct pvr_device *pvr_dev)
+{
+	enum pvr_idle_state state;
+
+	/* A reset owns the firmware state independently of runtime PM. */
+	if (!down_read_trylock(&pvr_dev->reset_sem))
+		return PVR_IDLE_BUSY;
+
+	if (READ_ONCE(pvr_dev->idle_retry_paused) || READ_ONCE(pvr_dev->lost) ||
+	    !READ_ONCE(pvr_dev->fw_dev.initialised))
+		state = PVR_IDLE_UNAVAILABLE;
+	else
+		state = pvr_power_is_idle(pvr_dev) ? PVR_IDLE_READY : PVR_IDLE_BUSY;
+
+	up_read(&pvr_dev->reset_sem);
+
+	return state;
+}
+
 /**
  * pvr_power_idle_retry_worker() - Retry runtime autosuspend when the FW is idle
  * @work: Work item.
@@ -444,19 +475,23 @@ pvr_power_idle_retry_worker(struct work_struct *work)
 	struct pvr_device *pvr_dev =
 		container_of(work, struct pvr_device, idle_retry.work);
 	struct device *dev = from_pvr_device(pvr_dev)->dev;
+	enum pvr_idle_state state;
 
-	if (pvr_dev->lost || !pm_runtime_active(dev) ||
-	    !READ_ONCE(pvr_dev->fw_dev.initialised))
+	if (READ_ONCE(pvr_dev->idle_retry_paused) || READ_ONCE(pvr_dev->lost) ||
+	    pm_runtime_get_if_active(dev) <= 0)
 		return;
 
-	if (!pvr_power_is_idle(pvr_dev)) {
-		queue_delayed_work(pvr_dev->sched_wq, &pvr_dev->idle_retry,
-				   msecs_to_jiffies(POWER_IDLE_RETRY_MS));
+	state = pvr_power_check_idle(pvr_dev);
+	if (state == PVR_IDLE_READY) {
+		pm_runtime_put_autosuspend(dev);
 		return;
 	}
 
-	pm_runtime_mark_last_busy(dev);
-	pm_request_autosuspend(dev);
+	if (state == PVR_IDLE_BUSY)
+		queue_delayed_work(pvr_dev->sched_wq, &pvr_dev->idle_retry,
+				   msecs_to_jiffies(POWER_IDLE_RETRY_MS));
+
+	pm_runtime_put_noidle(dev);
 }
 
 int
@@ -465,8 +500,21 @@ pvr_power_device_idle(struct device *dev)
 	struct platform_device *plat_dev = to_platform_device(dev);
 	struct drm_device *drm_dev = platform_get_drvdata(plat_dev);
 	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
+	enum pvr_idle_state state;
 
-	if (pvr_power_is_idle(pvr_dev))
+	if (READ_ONCE(pvr_dev->idle_retry_paused) || READ_ONCE(pvr_dev->lost))
+		return -EBUSY;
+
+	if (pm_runtime_get_if_active(dev) <= 0)
+		return 0;
+
+	state = pvr_power_check_idle(pvr_dev);
+	pm_runtime_put_noidle(dev);
+
+	if (READ_ONCE(pvr_dev->idle_retry_paused) || READ_ONCE(pvr_dev->lost))
+		return -EBUSY;
+
+	if (state != PVR_IDLE_BUSY)
 		return 0;
 
 	/*
@@ -651,15 +699,27 @@ err_up_write:
 	return err;
 }
 
+void pvr_power_idle_retry_pause(struct pvr_device *pvr_dev)
+{
+	WRITE_ONCE(pvr_dev->idle_retry_paused, true);
+	disable_delayed_work_sync(&pvr_dev->idle_retry);
+}
+
+void pvr_power_idle_retry_unpause(struct pvr_device *pvr_dev)
+{
+	enable_delayed_work(&pvr_dev->idle_retry);
+	WRITE_ONCE(pvr_dev->idle_retry_paused, false);
+}
+
 /**
- * pvr_watchdog_fini() - Shutdown watchdog for device
+ * pvr_watchdog_fini() - Shut down the watchdog and idle retry
  * @pvr_dev: Target PowerVR device.
  */
 void
 pvr_watchdog_fini(struct pvr_device *pvr_dev)
 {
-	cancel_delayed_work_sync(&pvr_dev->idle_retry);
-	cancel_delayed_work_sync(&pvr_dev->watchdog.work);
+	pvr_power_idle_retry_pause(pvr_dev);
+	disable_delayed_work_sync(&pvr_dev->watchdog.work);
 }
 
 int pvr_power_domains_init(struct pvr_device *pvr_dev)

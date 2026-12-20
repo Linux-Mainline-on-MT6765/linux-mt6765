@@ -33,6 +33,7 @@ static void pvr_devfreq_update_utilization(struct pvr_devfreq *devfreq)
 static int pvr_devfreq_target(struct device *dev, unsigned long *freq, u32 flags)
 {
 	struct pvr_device *pvr_dev = to_pvr_device(dev_get_drvdata(dev));
+	struct pvr_devfreq *devfreq = &pvr_dev->devfreq;
 	struct dev_pm_opp *opp;
 	int err;
 
@@ -56,7 +57,12 @@ static int pvr_devfreq_target(struct device *dev, unsigned long *freq, u32 flags
 
 	if (READ_ONCE(pvr_dev->fw_dev.initialised)) {
 		struct rogue_fwif_kccb_cmd cmd = {};
+		u32 boot_id = READ_ONCE(devfreq->fw_boot_id);
 		u32 slot;
+
+		if (devfreq->notified_boot_id == boot_id &&
+		    devfreq->notified_freq == *freq)
+			goto put_runtime;
 
 		cmd.cmd_type = ROGUE_FWIF_KCCB_CMD_CORECLKSPEEDCHANGE;
 		cmd.cmd_data.core_clk_speed_change_data.new_clock_speed = *freq;
@@ -69,17 +75,31 @@ static int pvr_devfreq_target(struct device *dev, unsigned long *freq, u32 flags
 			 * dropped. Otherwise the runtime idle callback can see a
 			 * busy KCCB and autosuspend is never armed again.
 			 */
-			pvr_kccb_wait_for_completion(pvr_dev, slot,
-						     msecs_to_jiffies(100), NULL);
+			err = pvr_kccb_wait_for_completion(pvr_dev, slot,
+							   msecs_to_jiffies(100),
+							   NULL);
 		} else if (err != -EIO) {
 			drm_warn(from_pvr_device(pvr_dev),
 				 "Failed to send core clock speed change (%d)\n", err);
 		}
+
+		/* Tag the reply with the boot on which the command was sent. */
+		devfreq->notified_boot_id = boot_id;
+		devfreq->notified_freq = err ? 0 : *freq;
 	}
 
+put_runtime:
 	pm_runtime_put(dev);
 
 	return 0;
+}
+
+void pvr_devfreq_fw_booted(struct pvr_device *pvr_dev)
+{
+	struct pvr_devfreq *devfreq = &pvr_dev->devfreq;
+
+	/* Runtime resume and firmware recovery are serialized by runtime PM. */
+	WRITE_ONCE(devfreq->fw_boot_id, READ_ONCE(devfreq->fw_boot_id) + 1);
 }
 
 static int pvr_devfreq_get_dev_status(struct device *dev, struct devfreq_dev_status *status)
@@ -240,9 +260,25 @@ void pvr_devfreq_resume(struct pvr_device *pvr_dev)
 	devfreq_resume_device(devfreq->devfreq);
 }
 
+static void pvr_devfreq_mark_busy(struct pvr_devfreq *devfreq, struct pvr_job *job)
+{
+	if (job->devfreq_busy)
+		return;
+
+	/* Account only the transition from idle to busy. */
+	if (!devfreq->busy_count)
+		pvr_devfreq_update_utilization(devfreq);
+	devfreq->busy_count++;
+	job->devfreq_busy = true;
+}
+
 /**
- * pvr_devfreq_job_busy() - Record that a job started executing
- * @job: Job that was submitted to the firmware
+ * pvr_devfreq_job_busy() - Record jobs submitted by a kick
+ * @job: Standalone job or the geometry job of a combined kick
+ *
+ * The combined kick submits both geometry and fragment through the geometry
+ * scheduler. Track the paired fragment here so that geometry completion
+ * cannot make the GPU look idle while the fragment is still in flight.
  */
 void pvr_devfreq_job_busy(struct pvr_job *job)
 {
@@ -254,11 +290,9 @@ void pvr_devfreq_job_busy(struct pvr_job *job)
 
 	spin_lock_irqsave(&devfreq->lock, flags);
 
-	if (!job->devfreq_busy) {
-		pvr_devfreq_update_utilization(devfreq);
-		devfreq->busy_count++;
-		job->devfreq_busy = true;
-	}
+	pvr_devfreq_mark_busy(devfreq, job);
+	if (job->type == DRM_PVR_JOB_TYPE_GEOMETRY && job->paired_job)
+		pvr_devfreq_mark_busy(devfreq, job->paired_job);
 
 	spin_unlock_irqrestore(&devfreq->lock, flags);
 }
@@ -281,10 +315,11 @@ void pvr_devfreq_job_idle(struct pvr_job *job)
 	spin_lock_irqsave(&devfreq->lock, flags);
 
 	if (job->devfreq_busy) {
-		pvr_devfreq_update_utilization(devfreq);
-
-		if (!WARN_ON(!devfreq->busy_count))
+		if (!WARN_ON(!devfreq->busy_count)) {
+			if (devfreq->busy_count == 1)
+				pvr_devfreq_update_utilization(devfreq);
 			devfreq->busy_count--;
+		}
 
 		job->devfreq_busy = false;
 	}
