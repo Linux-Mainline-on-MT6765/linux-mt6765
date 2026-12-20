@@ -1242,7 +1242,7 @@ static int bq256xx_get_charger_property(struct power_supply *psy,
 		return -EINVAL;
 	}
 
-	return ret;
+	return 0;
 }
 
 enum bq256xx_state_change {
