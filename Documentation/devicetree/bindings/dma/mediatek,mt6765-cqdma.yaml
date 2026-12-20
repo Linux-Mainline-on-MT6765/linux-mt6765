@@ -7,7 +7,7 @@ $schema: http://devicetree.org/meta-schemas/core.yaml#
 title: MediaTek MT6765 Command-Queue DMA Controller
 
 maintainers:
-  - Yassin D. <yassin@example.com>
+  - Yassin D. <yassinrsocial@proton.me>
 
 description: |
   The MediaTek Command-Queue DMA (CQDMA) controller supports up to three
