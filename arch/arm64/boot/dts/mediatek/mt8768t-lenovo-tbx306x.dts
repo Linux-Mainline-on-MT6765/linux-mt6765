@@ -1355,19 +1355,35 @@ pmic@34 {
 
 		pins_clk {
 			pinmux = <PINMUX_GPIO124__FUNC_AUX1_MSDC0_CLK>;
+			input-enable;
 			drive-strength = <3>;
 			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
 		};
 
 		pins_rst {
 			pinmux = <PINMUX_GPIO133__FUNC_AUX1_MSDC0_RSTB>;
+			input-enable;
 			drive-strength = <3>;
-			bias-pull-down = <MTK_PUPD_SET_R1R0_01>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+
+		pins_ds {
+			pinmux = <PINMUX_GPIO131__FUNC_AUX1_MSDC0_DSL>;
+			input-enable;
+			drive-strength = <3>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
 		};
 	};
 
 	mmc0_pins_uhs: mmc0-pins-uhs {
-		pins_cmd_dat {
+		pins_cmd {
+			pinmux = <PINMUX_GPIO122__FUNC_AUX1_MSDC0_CMD>;
+			input-enable;
+			drive-strength = <3>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+
+		pins_dat {
 			pinmux = <PINMUX_GPIO123__FUNC_MSDC0_DAT0>,
 				 <PINMUX_GPIO128__FUNC_MSDC0_DAT1>,
 				 <PINMUX_GPIO125__FUNC_MSDC0_DAT2>,
@@ -1375,8 +1391,7 @@ pmic@34 {
 				 <PINMUX_GPIO126__FUNC_MSDC0_DAT4>,
 				 <PINMUX_GPIO129__FUNC_MSDC0_DAT5>,
 				 <PINMUX_GPIO127__FUNC_MSDC0_DAT6>,
-				 <PINMUX_GPIO130__FUNC_AUX1_MSDC0_DAT7>,
-				 <PINMUX_GPIO122__FUNC_AUX1_MSDC0_CMD>;
+				 <PINMUX_GPIO130__FUNC_AUX1_MSDC0_DAT7>;
 			input-enable;
 			drive-strength = <4>;
 			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
@@ -1384,20 +1399,23 @@ pmic@34 {
 
 		pins_clk {
 			pinmux = <PINMUX_GPIO124__FUNC_AUX1_MSDC0_CLK>;
+			input-enable;
 			drive-strength = <4>;
 			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
 		};
 
 		pins_ds {
 			pinmux = <PINMUX_GPIO131__FUNC_AUX1_MSDC0_DSL>;
+			input-enable;
 			drive-strength = <4>;
 			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
 		};
 
 		pins_rst {
 			pinmux = <PINMUX_GPIO133__FUNC_AUX1_MSDC0_RSTB>;
+			input-enable;
 			drive-strength = <3>;
-			bias-pull-down = <MTK_PUPD_SET_R1R0_01>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
 		};
 	};
 
@@ -1590,6 +1608,7 @@ pmic@34 {
 };
 
 &mmc0 {
+	reg = <0 0x11230000 0 0x1000>, <0 0x11cd0000 0 0x1000>;
 	status = "okay";
 
 	pinctrl-names = "default", "state_uhs";
@@ -1598,6 +1617,9 @@ pmic@34 {
 	bus-width = <8>;
 	cap-mmc-highspeed;
 	mmc-ddr-1_8v;
+	mmc-hs200-1_8v;
+	mmc-hs400-1_8v;
+	hs400-ds-delay = <0x12012>;
 	cap-mmc-hw-reset;
 	max-frequency = <200000000>;
 	non-removable;
