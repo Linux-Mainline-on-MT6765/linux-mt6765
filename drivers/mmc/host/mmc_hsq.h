@@ -40,7 +40,7 @@ struct mmc_hsq {
 };
 
 int mmc_hsq_init(struct mmc_hsq *hsq, struct mmc_host *mmc);
-void mmc_hsq_suspend(struct mmc_host *mmc);
+int mmc_hsq_suspend(struct mmc_host *mmc);
 int mmc_hsq_resume(struct mmc_host *mmc);
 bool mmc_hsq_finalize_request(struct mmc_host *mmc, struct mmc_request *mrq);
 

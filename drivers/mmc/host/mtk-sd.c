@@ -3373,9 +3373,13 @@ static int msdc_runtime_suspend(struct device *dev)
 {
 	struct mmc_host *mmc = dev_get_drvdata(dev);
 	struct msdc_host *host = mmc_priv(mmc);
+	int ret;
 
-	if (host->hsq_en)
-		mmc_hsq_suspend(mmc);
+	if (host->hsq_en) {
+		ret = mmc_hsq_suspend(mmc);
+		if (ret)
+			return ret;
+	}
 
 	msdc_save_reg(host);
 
