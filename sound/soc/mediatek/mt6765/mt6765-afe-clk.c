@@ -203,10 +203,13 @@ int mt6765_afe_enable_top_cg(struct mtk_base_afe *afe, unsigned int cg_type)
 	unsigned int val = get_top_cg_on_val(cg_type);
 	unsigned long flags;
 
+	if (cg_type == MT6765_TOP_CG_AFE && afe_priv->clocks[MT6765_CLK_AUD_AFE])
+		return 0;
+
 	spin_lock_irqsave(&afe_priv->afe_ctrl_lock, flags);
 
-	afe_priv->top_cg_ref_cnt[cg_type]++;
-	regmap_update_bits(afe->regmap, reg, mask, val);
+	if (afe_priv->top_cg_ref_cnt[cg_type]++ == 0)
+		regmap_update_bits(afe->regmap, reg, mask, val);
 
 	spin_unlock_irqrestore(&afe_priv->afe_ctrl_lock, flags);
 
@@ -220,6 +223,9 @@ int mt6765_afe_disable_top_cg(struct mtk_base_afe *afe, unsigned int cg_type)
 	unsigned int mask = get_top_cg_mask(cg_type);
 	unsigned int val = get_top_cg_off_val(cg_type);
 	unsigned long flags;
+
+	if (cg_type == MT6765_TOP_CG_AFE && afe_priv->clocks[MT6765_CLK_AUD_AFE])
+		return 0;
 
 	spin_lock_irqsave(&afe_priv->afe_ctrl_lock, flags);
 
