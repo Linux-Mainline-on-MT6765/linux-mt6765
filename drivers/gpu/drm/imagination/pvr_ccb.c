@@ -485,6 +485,13 @@ struct pvr_kccb_fence {
 	struct list_head node;
 };
 
+static void pvr_kccb_finish_waiter(struct pvr_kccb_fence *fence)
+{
+	list_del(&fence->node);
+	dma_fence_signal(&fence->base);
+	dma_fence_put(&fence->base);
+}
+
 /**
  * pvr_kccb_wake_up_waiters() - Check the KCCB waiters
  * @pvr_dev: Target PowerVR device
@@ -511,11 +518,9 @@ void pvr_kccb_wake_up_waiters(struct pvr_device *pvr_dev)
 		if (!available_count)
 			break;
 
-		list_del(&fence->node);
 		pvr_dev->kccb.reserved_count++;
 		available_count--;
-		dma_fence_signal(&fence->base);
-		dma_fence_put(&fence->base);
+		pvr_kccb_finish_waiter(fence);
 	}
 
 out_unlock:
@@ -674,9 +679,22 @@ pvr_kccb_reserve_slot(struct pvr_device *pvr_dev, struct dma_fence *f)
  */
 void pvr_kccb_release_slot(struct pvr_device *pvr_dev)
 {
+	struct pvr_kccb_fence *fence;
+
 	mutex_lock(&pvr_dev->kccb.ccb.lock);
-	if (!WARN_ON(!pvr_dev->kccb.reserved_count))
+
+	if (WARN_ON(!pvr_dev->kccb.reserved_count))
+		goto out_unlock;
+
+	if (!READ_ONCE(pvr_dev->lost) && !list_empty(&pvr_dev->kccb.waiters)) {
+		/* Hand our reservation to the next waiter without reading the FW ring. */
+		fence = list_first_entry(&pvr_dev->kccb.waiters, struct pvr_kccb_fence, node);
+		pvr_kccb_finish_waiter(fence);
+	} else {
 		pvr_dev->kccb.reserved_count--;
+	}
+
+out_unlock:
 	mutex_unlock(&pvr_dev->kccb.ccb.lock);
 }
 
