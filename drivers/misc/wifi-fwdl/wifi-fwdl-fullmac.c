@@ -824,6 +824,8 @@ struct wfwdl {
 	int irq;
 
 	struct mutex cmd_mutex;
+	/* Serialize key updates with firmware association teardown. */
+	struct mutex key_mutex;
 	struct mutex scan_mutex;
 	/* Serializes RX ring draining between the threaded IRQ handler and the
 	 * 10 ms safety-net poll work. */
@@ -890,6 +892,8 @@ struct wfwdl {
 	bool key_group;
 	u8 pairwise_key_id;
 	u8 group_key_id;
+	u8 pairwise_key_peer[ETH_ALEN];
+	u8 group_key_peer[ETH_ALEN];
 	u8 default_key_id;
 	u8 auth_mode;
 	u8 enc_cipher;
@@ -2964,6 +2968,7 @@ static void wfwdl_disconn_work(struct work_struct *work)
 	complete(&w->conn.probe_wait);
 	cancel_work_sync(&w->conn.work);
 
+	mutex_lock(&w->key_mutex);
 	mutex_lock(&w->cmd_mutex);
 	was_up = READ_ONCE(w->associated);
 	sta_up = READ_ONCE(w->sta_active);
@@ -2986,8 +2991,10 @@ static void wfwdl_disconn_work(struct work_struct *work)
 	memcpy(bssid, w->conn.bssid, ETH_ALEN);
 	channel = w->conn.channel;
 	mutex_unlock(&w->cmd_mutex);
-	if (!w->ndev)
+	if (!w->ndev) {
+		mutex_unlock(&w->key_mutex);
 		return;
+	}
 
 	if (was_active) {
 		/*
@@ -2995,12 +3002,13 @@ static void wfwdl_disconn_work(struct work_struct *work)
 		 * while STA/BSS are still live, stop PM, mark BSS disconnected,
 		 * remove STA and deactivate BSS, then release any JOIN channel.
 		 */
+		/* Use the peer programmed at install, even if it was zero. */
 		if (sta_up && had_pw && pw_id < 4)
-			wfwdl_cmd_key(w, false, true, 0, pw_id, bssid,
-				      NULL, 0, NULL, 0);
+			wfwdl_cmd_key(w, false, true, 0, pw_id,
+				      w->pairwise_key_peer, NULL, 0, NULL, 0);
 		if (bss_up && had_grp && grp_id < 4)
-			wfwdl_cmd_key(w, false, false, 0, grp_id, bssid,
-				      NULL, 0, NULL, 0);
+			wfwdl_cmd_key(w, false, false, 0, grp_id,
+				      w->group_key_peer, NULL, 0, NULL, 0);
 		if (was_up) {
 			wfwdl_cmd_indicate_pm_bss(w, false, 0, 0, 0);
 			wfwdl_cmd_power_save_mode(w, WFWD_PSP_CAM);
@@ -3013,6 +3021,7 @@ static void wfwdl_disconn_work(struct work_struct *work)
 			wfwdl_cmd_bss_activate(w, false);
 		wfwdl_cmd_ch_privilege_abort(w);
 	}
+	mutex_unlock(&w->key_mutex);
 	if (!was_up)
 		return;
 
@@ -5268,24 +5277,36 @@ static int wfwdl_add_key(struct wiphy *wiphy, struct wireless_dev *wdev,
 	}
 	if (key_index >= 4)
 		return -EINVAL;
-	if (!READ_ONCE(w->bss_active) || (pairwise && !READ_ONCE(w->sta_active)))
-		return -ENOLINK;
+
+	mutex_lock(&w->key_mutex);
+	if (!READ_ONCE(w->bss_active) || (pairwise && !READ_ONCE(w->sta_active))) {
+		ret = -ENOLINK;
+		goto unlock;
+	}
 
 	ret = wfwdl_cmd_key(w, true, pairwise, fw_cipher, key_index, mac_addr,
 			    params->key, params->key_len,
 			    params->seq, params->seq_len);
 	if (ret)
-		return ret;
+		goto unlock;
 
 	mutex_lock(&w->cmd_mutex);
 	if (pairwise) {
 		WRITE_ONCE(w->key_pairwise, true);
 		w->pairwise_key_id = key_index;
+		if (mac_addr)
+			memcpy(w->pairwise_key_peer, mac_addr, ETH_ALEN);
+		else
+			eth_zero_addr(w->pairwise_key_peer);
 		w->enc_cipher = fw_cipher;
 		w->enc_enabled = enc_enabled;
 	} else {
 		w->key_group = true;
 		w->group_key_id = key_index;
+		if (mac_addr)
+			memcpy(w->group_key_peer, mac_addr, ETH_ALEN);
+		else
+			eth_zero_addr(w->group_key_peer);
 		if (!w->enc_cipher) {
 			w->enc_cipher = fw_cipher;
 			w->enc_enabled = enc_enabled;
@@ -5303,6 +5324,8 @@ static int wfwdl_add_key(struct wiphy *wiphy, struct wireless_dev *wdev,
 				     enc_enabled, true);
 	pr_crit("WFWD: key added idx=%u pairwise=%d cipher=0x%x len=%d\n",
 		key_index, pairwise, params->cipher, params->key_len);
+unlock:
+	mutex_unlock(&w->key_mutex);
 	return ret;
 }
 
@@ -5315,7 +5338,8 @@ static int wfwdl_del_key(struct wiphy *wiphy, struct wireless_dev *wdev,
 	struct wfwdl *w = priv->w;
 	bool pairwise = (key_type == NL80211_KEYTYPE_PAIRWISE);
 	bool active, installed;
-	u8 bssid[ETH_ALEN];
+	const u8 *peer;
+	int ret = 0;
 
 	(void)wdev;
 	if (link_id > 0)
@@ -5324,27 +5348,38 @@ static int wfwdl_del_key(struct wiphy *wiphy, struct wireless_dev *wdev,
 	if (key_index >= 4)
 		return 0;
 
+	mutex_lock(&w->key_mutex);
 	mutex_lock(&w->cmd_mutex);
 	active = READ_ONCE(w->bss_active) &&
 		 (!pairwise || READ_ONCE(w->sta_active));
-	installed = pairwise ? READ_ONCE(w->key_pairwise) : w->key_group;
-	memcpy(bssid, w->conn.bssid, ETH_ALEN);
-	if (pairwise)
-		WRITE_ONCE(w->key_pairwise, false);
-	else
-		w->key_group = false;
+	if (pairwise) {
+		installed = READ_ONCE(w->key_pairwise) &&
+			    w->pairwise_key_id == key_index;
+		peer = w->pairwise_key_peer;
+	} else {
+		installed = w->key_group && w->group_key_id == key_index;
+		peer = w->group_key_peer;
+	}
 	mutex_unlock(&w->cmd_mutex);
 
-	/*
-	 * Do not send CMD_ID_ADD_REMOVE_KEY after wfwdl_disconn_work() has
-	 * already torn down STA_RECORD / BSS: firmware asserts (SER 0x5) and
-	 * stalls the CMD ring if key removal touches a freed WTBL/BSS entry.
-	 */
-	if (!active || !installed)
-		return 0;
+	/* Never remove a key from a torn down STA/BSS or a replaced slot. */
+	if (!active || !installed ||
+	    (mac_addr && !ether_addr_equal_unaligned(mac_addr, peer)))
+		goto unlock;
 
-	return wfwdl_cmd_key(w, false, pairwise, 0, key_index,
-			     mac_addr ? mac_addr : bssid, NULL, 0, NULL, 0);
+	ret = wfwdl_cmd_key(w, false, pairwise, 0, key_index, peer,
+			    NULL, 0, NULL, 0);
+	if (!ret) {
+		mutex_lock(&w->cmd_mutex);
+		if (pairwise)
+			WRITE_ONCE(w->key_pairwise, false);
+		else
+			w->key_group = false;
+		mutex_unlock(&w->cmd_mutex);
+	}
+unlock:
+	mutex_unlock(&w->key_mutex);
+	return ret;
 }
 
 static int wfwdl_set_default_key(struct wiphy *wiphy,
@@ -5358,12 +5393,19 @@ static int wfwdl_set_default_key(struct wiphy *wiphy,
 	(void)netdev;
 	if (link_id > 0)
 		return -EINVAL;
+
+	mutex_lock(&w->key_mutex);
+	if (!READ_ONCE(w->bss_active)) {
+		mutex_unlock(&w->key_mutex);
+		return -ENOLINK;
+	}
 	ret = wfwdl_cmd_default_key(w, key_index, multicast && !unicast);
 	if (!ret) {
 		mutex_lock(&w->cmd_mutex);
 		w->default_key_id = key_index;
 		mutex_unlock(&w->cmd_mutex);
 	}
+	mutex_unlock(&w->key_mutex);
 	pr_crit("WFWD: default key idx=%u uc=%d mc=%d ret=%d\n",
 		key_index, unicast, multicast, ret);
 	return ret;
@@ -5834,6 +5876,7 @@ static int wfwdl_probe(struct platform_device *pdev)
 	w->seq = 1;		/* vendor nicIncreaseCmdSeqNum() starts at 1 */
 	atomic_set(&w->mgmt_sn, 0);	/* vendor nicTxSetMngPacket() u2SwSn */
 	mutex_init(&w->cmd_mutex);
+	mutex_init(&w->key_mutex);
 	spin_lock_init(&w->cmd_ring_lock);
 	spin_lock_init(&w->tx_data_lock);
 	mutex_init(&w->scan_mutex);
