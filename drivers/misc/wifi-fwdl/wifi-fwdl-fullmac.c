@@ -1387,8 +1387,9 @@ static int wfwdl_pdma_setup(struct wfwdl *w)
 
 static void wfwdl_resync_tx_rings(struct wfwdl *w)
 {
-	unsigned long flags;
 	u32 cmd_cidx, cmd_didx, data_cidx, data_didx, glo;
+	u32 rst_mask = 0;
+	bool cmd_desync, data_desync;
 	int i;
 
 	if (!w->fw_ready || READ_ONCE(w->removing))
@@ -1403,7 +1404,10 @@ static void wfwdl_resync_tx_rings(struct wfwdl *w)
 	data_didx = rd(w, TX_DATA_DIDX) & (TX_DATA_SZ - 1);
 	glo = rd(w, WPDMA_GLO_CFG);
 
-	if (cmd_cidx != cmd_didx || data_cidx != data_didx) {
+	cmd_desync = (cmd_cidx != cmd_didx);
+	data_desync = (data_cidx != data_didx);
+
+	if (cmd_desync || data_desync) {
 		pr_crit("WFWD: resync TX rings cmd=%u/%u data=%u/%u glo=0x%x\n",
 			cmd_cidx, cmd_didx, data_cidx, data_didx, glo);
 
@@ -1413,23 +1417,44 @@ static void wfwdl_resync_tx_rings(struct wfwdl *w)
 				break;
 			usleep_range(500, 1000);
 		}
+		if (rd(w, WPDMA_GLO_CFG) & BIT(1)) {
+			pr_crit("WFWD: TX DMA still busy before reset (glo=0x%x)\n",
+				rd(w, WPDMA_GLO_CFG));
+			goto reenable;
+		}
 
-		/* Reset only TX ring 0 (data) and TX ring 15 (cmd). */
-		wr(w, WPDMA_RST_PTR, BIT(0) | BIT(15));
+		/* Reset only the ring(s) that are actually desynced. */
+		if (data_desync)
+			rst_mask |= BIT(0);
+		if (cmd_desync)
+			rst_mask |= BIT(15);
 
 		spin_lock_bh(&w->cmd_ring_lock);
-		wr(w, TX_CMD_CIDX, 0);
-		for (i = 0; i < TX_RING_SZ; i++)
-			WRITE_ONCE(w->cmd_desc[i].w1, BIT(31));
-		wmb();
-		spin_unlock_bh(&w->cmd_ring_lock);
+		spin_lock_bh(&w->tx_data_lock);
+		wr(w, WPDMA_RST_PTR, rst_mask);
 
-		spin_lock_irqsave(&w->tx_data_lock, flags);
-		wr(w, TX_DATA_CIDX, 0);
-		for (i = 0; i < TX_DATA_SZ; i++)
-			WRITE_ONCE(w->data_tx_desc[i].w1, BIT(31));
-		wmb();
-		spin_unlock_irqrestore(&w->tx_data_lock, flags);
+		/*
+		 * Sync CIDX to the read-back DIDX rather than blindly writing 0:
+		 * on MT6765 WPDMA_RST_PTR may leave TX_CMD_DIDX non-zero, and
+		 * writing CIDX=0 creates phantom pending descriptors that wedge
+		 * TX_DMA_BUSY when DMA is re-enabled.
+		 */
+		if (cmd_desync) {
+			cmd_didx = rd(w, TX_CMD_DIDX) & (TX_RING_SZ - 1);
+			wr(w, TX_CMD_CIDX, cmd_didx);
+			for (i = 0; i < TX_RING_SZ; i++)
+				WRITE_ONCE(w->cmd_desc[i].w1, BIT(31));
+			wmb();
+		}
+		if (data_desync) {
+			data_didx = rd(w, TX_DATA_DIDX) & (TX_DATA_SZ - 1);
+			wr(w, TX_DATA_CIDX, data_didx);
+			for (i = 0; i < TX_DATA_SZ; i++)
+				WRITE_ONCE(w->data_tx_desc[i].w1, BIT(31));
+			wmb();
+		}
+		spin_unlock_bh(&w->tx_data_lock);
+		spin_unlock_bh(&w->cmd_ring_lock);
 	} else {
 		spin_lock_bh(&w->cmd_ring_lock);
 		for (i = 0; i < TX_RING_SZ; i++)
@@ -1438,14 +1463,15 @@ static void wfwdl_resync_tx_rings(struct wfwdl *w)
 		wmb();
 		spin_unlock_bh(&w->cmd_ring_lock);
 
-		spin_lock_irqsave(&w->tx_data_lock, flags);
+		spin_lock_bh(&w->tx_data_lock);
 		for (i = 0; i < TX_DATA_SZ; i++)
 			if (!(READ_ONCE(w->data_tx_desc[i].w1) & BIT(31)))
 				WRITE_ONCE(w->data_tx_desc[i].w1, BIT(31));
 		wmb();
-		spin_unlock_irqrestore(&w->tx_data_lock, flags);
+		spin_unlock_bh(&w->tx_data_lock);
 	}
 
+reenable:
 	glo = rd(w, WPDMA_GLO_CFG);
 	if ((glo & (BIT(0) | BIT(2))) != (BIT(0) | BIT(2)) ||
 	    (glo & GLO_CFG_FWDL_BYPASS))
@@ -1489,8 +1515,7 @@ static void wfwdl_tx_stall_work(struct work_struct *work)
 	if (READ_ONCE(w->removing) || !w->fw_ready)
 		return;
 
-	wfwdl_wait_tx_drain(w, 20);
-	wfwdl_resync_tx_rings(w);
+	wfwdl_wait_tx_drain(w, 100);
 
 	if (w->ndev && READ_ONCE(w->associated) &&
 	    !READ_ONCE(w->bss_absent) && netif_running(w->ndev))
@@ -1716,7 +1741,6 @@ static int wfwdl_tx_mgmt_cmd(struct wfwdl *w, const u8 *frame, u32 len,
 static int wfwdl_tx_data_frame(struct wfwdl *w, const u8 *frame, u32 len,
 			       bool mgmt, bool protect, u16 *sn_out)
 {
-	unsigned long flags;
 	u32 idx, next, val;
 	dma_addr_t frame_dma;
 	u8 *txd;
@@ -1735,13 +1759,15 @@ static int wfwdl_tx_data_frame(struct wfwdl *w, const u8 *frame, u32 len,
 	/*
 	 * We have to lock here because if 2 CPUs are trying to send a packet at the same time,
 	 * they would mutually erase their DMA descriptors breaking the firmware's submitting line.
+	 * Use spin_lock_bh() (matching cmd_ring_lock) so hardirqs such as the
+	 * WPDMA interrupt stay enabled while polling for DMADONE.
 	 */
-	spin_lock_irqsave(&w->tx_data_lock, flags);
+	spin_lock_bh(&w->tx_data_lock);
 	idx = rd(w, TX_DATA_CIDX) & (TX_DATA_SZ - 1);
 	val = rd(w, TX_DATA_DIDX) & (TX_DATA_SZ - 1);
 	next = (idx + 1) & (TX_DATA_SZ - 1);
 	if (val != idx || !(READ_ONCE(w->data_tx_desc[idx].w1) & BIT(31))) {
-		spin_unlock_irqrestore(&w->tx_data_lock, flags);
+		spin_unlock_bh(&w->tx_data_lock);
 		if (val != idx && !READ_ONCE(w->removing))
 			schedule_work(&w->tx_stall_work);
 		return -EBUSY;
@@ -1794,13 +1820,13 @@ static int wfwdl_tx_data_frame(struct wfwdl *w, const u8 *frame, u32 len,
 		val = rd(w, TX_DATA_DIDX) & (TX_DATA_SZ - 1);
 		if (val == next && (READ_ONCE(w->data_tx_desc[idx].w1) & BIT(31))) {
 			dma_rmb();
-			spin_unlock_irqrestore(&w->tx_data_lock, flags);
+			spin_unlock_bh(&w->tx_data_lock);
 			return 0;
 		}
 		udelay(10);
 	}
 	val = READ_ONCE(w->data_tx_desc[idx].w1);
-	spin_unlock_irqrestore(&w->tx_data_lock, flags);
+	spin_unlock_bh(&w->tx_data_lock);
 
 	pr_crit("WFWD: data TX timeout len=%u cidx=0x%x didx=0x%x w1=0x%x\n",
 		len, next, rd(w, TX_DATA_DIDX) & (TX_DATA_SZ - 1), val);
