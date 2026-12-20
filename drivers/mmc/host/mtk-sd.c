@@ -1386,35 +1386,13 @@ static void msdc_request_done(struct msdc_host *host, struct mmc_request *mrq)
 {
 	struct mmc_host *mmc = mmc_from_priv(host);
 	unsigned long flags;
-	bool hsq_req_done;
 
-	/*
-	 * No need check the return value of cancel_delayed_work, as only ONE
-	 * path will go here!
-	 */
 	cancel_delayed_work(&host->req_timeout);
 
 	/*
-	 * If the request was handled from Host Software Queue, there's almost
-	 * nothing to do here, and we also don't need to reset mrq as any race
-	 * condition would not have any room to happen, since HSQ stores the
-	 * "scheduled" mrqs in an internal array of mrq slots anyway.
-	 * However, if the controller experienced an error, we still want to
-	 * reset it as soon as possible.
-	 *
-	 * Note that non-HSQ requests will still be happening at times, even
-	 * though it is enabled, and that's what is going to reset host->mrq.
-	 * Also, msdc_unprepare_data() is going to be called by HSQ when needed
-	 * as HSQ request finalization will eventually call the .post_req()
-	 * callback of this driver which, in turn, unprepares the data.
+	 * Retire the hardware request before reporting completion. HSQ can
+	 * start another request synchronously from its completion callback.
 	 */
-	hsq_req_done = host->hsq_en ? mmc_hsq_finalize_request(mmc, mrq) : false;
-	if (hsq_req_done) {
-		if (host->error)
-			msdc_reset_hw(host);
-		return;
-	}
-
 	spin_lock_irqsave(&host->lock, flags);
 	host->mrq = NULL;
 	spin_unlock_irqrestore(&host->lock, flags);
@@ -1424,6 +1402,10 @@ static void msdc_request_done(struct msdc_host *host, struct mmc_request *mrq)
 		msdc_unprepare_data(host, mrq->data);
 	if (host->error)
 		msdc_reset_hw(host);
+
+	if (host->hsq_en && mmc_hsq_finalize_request(mmc, mrq))
+		return;
+
 	mmc_request_done(mmc, mrq);
 	if (host->dev_comp->recheck_sdio_irq)
 		msdc_recheck_sdio_irq(host);
@@ -1591,13 +1573,9 @@ static void msdc_ops_request(struct mmc_host *mmc, struct mmc_request *mrq)
 	if (mrq->data) {
 		msdc_prepare_data(host, mrq->data);
 		if (!msdc_data_prepared(mrq->data)) {
-			host->mrq = NULL;
-			/*
-			 * Failed to prepare DMA area, fail fast before
-			 * starting any commands.
-			 */
+			/* No command was sent, but HSQ still owns this request. */
 			mrq->cmd->error = -ENOSPC;
-			mmc_request_done(mmc_from_priv(host), mrq);
+			msdc_request_done(host, mrq);
 			return;
 		}
 	}
@@ -1655,10 +1633,10 @@ static void msdc_data_xfer_done(struct msdc_host *host, u32 events,
 	struct mmc_command *stop;
 	unsigned long flags;
 	bool done;
-	unsigned int check_data = events &
-	    (MSDC_INT_XFER_COMPL | MSDC_INT_DATCRCERR | MSDC_INT_DATTMO
-	     | MSDC_INT_DMA_BDCSERR | MSDC_INT_DMA_GPDCSERR
-	     | MSDC_INT_DMA_PROTECT);
+	u32 data_errors = events & (MSDC_INT_DATCRCERR | MSDC_INT_DATTMO |
+				    MSDC_INT_DMA_BDCSERR | MSDC_INT_DMA_GPDCSERR |
+				    MSDC_INT_DMA_PROTECT);
+	bool check_data = data_errors || (events & MSDC_INT_XFER_COMPL);
 	u32 val;
 	int ret;
 
@@ -1691,7 +1669,8 @@ static void msdc_data_xfer_done(struct msdc_host *host, u32 events,
 		sdr_clr_bits(host->base + MSDC_INTEN, data_ints_mask);
 		dev_dbg(host->dev, "DMA stop\n");
 
-		if ((events & MSDC_INT_XFER_COMPL) && (!stop || !stop->error)) {
+		if ((events & MSDC_INT_XFER_COMPL) && !data_errors &&
+		    (!stop || !stop->error)) {
 			data->bytes_xfered = data->blocks * data->blksz;
 		} else {
 			dev_dbg(host->dev, "interrupt events: %x\n", events);
@@ -1703,6 +1682,8 @@ static void msdc_data_xfer_done(struct msdc_host *host, u32 events,
 				data->error = -ETIMEDOUT;
 			else if (events & MSDC_INT_DATCRCERR)
 				data->error = -EILSEQ;
+			else if (data_errors)
+				data->error = -EIO;
 
 			dev_dbg(host->dev, "%s: cmd=%d; blocks=%d",
 				__func__, mrq->cmd->opcode, data->blocks);
