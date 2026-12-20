@@ -219,6 +219,7 @@ struct mtk_dsi_driver_data {
 	bool vendor_vdo_packets;
 	bool vendor_phy_timcon;
 	bool read_needs_all_irq;
+	bool read_in_lp;
 	bool mt6765_regs;
 };
 
@@ -1639,11 +1640,9 @@ static void mtk_dsi_cmdq(struct mtk_dsi *dsi, const struct mipi_dsi_msg *msg)
 	else
 		config = (msg->tx_len > 2) ? LONG_PACKET : SHORT_PACKET;
 
-	/*
-	 * DCS reads must be sent in low-power (LPDT) mode without HSTX,
-	 * otherwise panels answer with garbage or do not respond at all.
-	 */
-	if (!MTK_DSI_HOST_IS_READ(type) && !(msg->flags & MIPI_DSI_MSG_USE_LPM))
+	/* The MT6765 turnaround sequence requires reads in low-power mode. */
+	if (!(msg->flags & MIPI_DSI_MSG_USE_LPM) &&
+	    !(dsi->driver_data->read_in_lp && MTK_DSI_HOST_IS_READ(type)))
 		config |= HSTX;
 
 	if (msg->tx_len > 2) {
@@ -1947,6 +1946,7 @@ static const struct mtk_dsi_driver_data mt6765_dsi_driver_data = {
 	.vendor_vdo_packets = true,
 	.vendor_phy_timcon = true,
 	.read_needs_all_irq = true,
+	.read_in_lp = true,
 	.mt6765_regs = true,
 };
 
