@@ -55,7 +55,9 @@ properties:
               - mediatek,mt6755-evb
           - const: mediatek,mt6755
       - items:
-          - const: lenovo,tbx306x
+          - enum:
+              - lenovo,tbx306f
+              - lenovo,tbx306x
           - const: mediatek,mt8768
           - const: mediatek,mt6765
       - items:
