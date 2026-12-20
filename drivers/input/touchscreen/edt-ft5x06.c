@@ -1137,8 +1137,19 @@ static int edt_ft5x06_panel_unpreparing(struct drm_panel_follower *follower)
 		container_of(follower, struct edt_ft5x06_ts_data, panel_follower);
 
 	if (tsdata->panel_irq_enabled) {
+		struct input_dev *input = tsdata->input;
+		int i;
+
 		disable_irq(tsdata->client->irq);
 		tsdata->panel_irq_enabled = false;
+
+		/* No touch-up reports can arrive while the panel is off. */
+		for (i = 0; i < tsdata->max_support_points; i++) {
+			input_mt_slot(input, i);
+			input_mt_report_slot_inactive(input);
+		}
+		input_mt_report_pointer_emulation(input, true);
+		input_sync(input);
 	}
 
 	return 0;
