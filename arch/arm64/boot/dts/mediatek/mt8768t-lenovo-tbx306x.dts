@@ -13,6 +13,7 @@
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/mediatek,mt6765-pinfunc.h>
+#include <dt-bindings/thermal/thermal.h>
 #include <dt-bindings/usb/pd.h>
 
 #include "mt6765.dtsi"
@@ -201,6 +202,250 @@ chosen {
 			<3420100 0>;
 	};
 
+	power-monitor {
+		compatible = "iio-hwmon";
+		io-channels = <&pmic_adc MT6357_AUXADC_VBAT>,
+			      <&pmic_adc MT6357_AUXADC_ISENSE>,
+			      <&pmic_adc MT6357_AUXADC_VCDT>;
+	};
+
+	pmic_chip_thermal: pmic-chip-thermal-sensor {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pmic_adc MT6357_AUXADC_CHIP_TEMP>;
+		io-channel-names = "sensor-channel";
+	};
+
+	pmic_vcore_thermal: pmic-vcore-thermal-sensor {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pmic_adc MT6357_AUXADC_VCORE_TEMP>;
+		io-channel-names = "sensor-channel";
+	};
+
+	pmic_vproc_thermal: pmic-vproc-thermal-sensor {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pmic_adc MT6357_AUXADC_VPROC_TEMP>;
+		io-channel-names = "sensor-channel";
+	};
+
+	bat_thermal: battery-thermal-sensor {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pmic_adc MT6357_AUXADC_BAT_TEMP>;
+		io-channel-names = "sensor-channel";
+		/* 10 kOhm NTC, 16.9 kOhm pull-up to 1.8 V; ADC values in mV. */
+		temperature-lookup-table = <
+			(-40000) 1657
+			(-35000) 1616
+			(-30000) 1566
+			(-25000) 1509
+			(-20000) 1443
+			(-15000) 1369
+			(-10000) 1288
+			(-5000) 1201
+			0 1111
+			5000 1018
+			10000 927
+			15000 837
+			20000 750
+			25000 669
+			30000 594
+			35000 524
+			40000 462
+			45000 406
+			50000 356
+			55000 311
+			60000 272>;
+	};
+
+	thermal-zones {
+		battery_thermal: battery-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <0>;
+			thermal-sensors = <&bat_thermal>;
+
+			trips {
+				battery_critical: battery-critical {
+					temperature = <60000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+		};
+
+		pmic-chip-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <0>;
+			thermal-sensors = <&pmic_chip_thermal>;
+
+			trips {
+				pmic-chip-critical {
+					temperature = <125000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+		};
+
+		pmic-vcore-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <0>;
+			thermal-sensors = <&pmic_vcore_thermal>;
+
+			trips {
+				pmic-vcore-critical {
+					temperature = <125000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+		};
+
+		pmic-vproc-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <500>;
+			thermal-sensors = <&pmic_vproc_thermal>;
+
+			trips {
+				pmic_vproc_passive: pmic-vproc-passive {
+					temperature = <85000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				pmic-vproc-critical {
+					temperature = <125000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&pmic_vproc_passive>;
+					cooling-device =
+						<&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						<&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		soc-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <250>;
+			thermal-sensors = <&thermal 0>;
+
+			trips {
+				soc_passive: soc-passive {
+					temperature = <45000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				soc-critical {
+					temperature = <105000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&soc_passive>;
+					cooling-device =
+						<&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						<&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu-big-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <250>;
+			thermal-sensors = <&thermal 1>;
+
+			trips {
+				cpu_big_passive: cpu-big-passive {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				cpu-big-critical {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_big_passive>;
+					cooling-device =
+						<&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		cpu-little-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <250>;
+			thermal-sensors = <&thermal 2>;
+
+			trips {
+				cpu_little_passive: cpu-little-passive {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				cpu-little-critical {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_little_passive>;
+					cooling-device =
+						<&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		gpu-thermal {
+			polling-delay = <1000>;
+			polling-delay-passive = <250>;
+			thermal-sensors = <&thermal 3>;
+
+			trips {
+				gpu_passive: gpu-passive {
+					temperature = <55000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				gpu-critical {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&gpu_passive>;
+					cooling-device =
+						<&tb_gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+	};
+
 	stp_hub {
 		compatible = "stp-hub";
 		stp-host = <&stp_loopback>;
@@ -331,6 +576,7 @@ reserved-memory {
 	ranges;
 
 	framebuffer: framebuffer_reserved@7ee50000 {
+		compatible = "mediatek,framebuffer";
 		reg = <0x00 0x7ee50000 0x00 0xdb0000>;
 		no-map;
 	};
@@ -362,6 +608,11 @@ reserved-memory {
 
 	teei_reserved: memory@70000000 {
 		reg = <0x00 0x70000000 0x00 0x6000000>;
+		no-map;
+	};
+
+	spm_reserved: memory@77ff0000 {
+		reg = <0x00 0x77ff0000 0x00 0x10000>;
 		no-map;
 	};
 
@@ -407,6 +658,15 @@ reserved-memory {
 	md1_reserved: memory@8e000000 {
 		reg = <0x00 0x8e000000 0x00 0x08000000>;
 		no-map;
+	};
+
+	scp_reserved: memory@9f900000 {
+		reg = <0x00 0x9f900000 0x00 0x600000>;
+		no-map;
+	};
+
+	modem_tags: memory@9fff0000 {
+		reg = <0x00 0x9fff0000 0x00 0x10000>;
 	};
 };
 
@@ -516,66 +776,82 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 		opp-900000000 {
 			opp-hz = /bits/ 64 <900000000>;
 			opp-microvolt = <600000>;
+			required-opps = <&dram_opp_low>;
 		};
 		opp-979000000 {
 			opp-hz = /bits/ 64 <979000000>;
 			opp-microvolt = <618750>;
+			required-opps = <&dram_opp_low>;
 		};
 		opp-1085000000 {
 			opp-hz = /bits/ 64 <1085000000>;
 			opp-microvolt = <643750>;
+			required-opps = <&dram_opp_low>;
 		};
 		opp-1218000000 {
 			opp-hz = /bits/ 64 <1218000000>;
 			opp-microvolt = <675000>;
+			required-opps = <&dram_opp_low>;
 		};
 		opp-1351000000 {
 			opp-hz = /bits/ 64 <1351000000>;
 			opp-microvolt = <706250>;
+			required-opps = <&dram_opp_low>;
 		};
 		opp-1484000000 {
 			opp-hz = /bits/ 64 <1484000000>;
 			opp-microvolt = <737500>;
+			required-opps = <&dram_opp_low>;
 		};
 		opp-1617000000 {
 			opp-hz = /bits/ 64 <1617000000>;
 			opp-microvolt = <768750>;
+			required-opps = <&dram_opp_mid>;
 		};
 		opp-1750000000 {
 			opp-hz = /bits/ 64 <1750000000>;
 			opp-microvolt = <800000>;
+			required-opps = <&dram_opp_high>;
 		};
 		opp-1814000000 {
 			opp-hz = /bits/ 64 <1814000000>;
 			opp-microvolt = <837500>;
+			required-opps = <&dram_opp_high>;
 		};
 		opp-1879000000 {
 			opp-hz = /bits/ 64 <1879000000>;
 			opp-microvolt = <875000>;
+			required-opps = <&dram_opp_high>;
 		};
 		opp-1944000000 {
 			opp-hz = /bits/ 64 <1944000000>;
 			opp-microvolt = <912500>;
+			required-opps = <&dram_opp_high>;
 		};
 		opp-2009000000 {
 			opp-hz = /bits/ 64 <2009000000>;
 			opp-microvolt = <950000>;
+			required-opps = <&dram_opp_high>;
 		};
 		opp-2074000000 {
 			opp-hz = /bits/ 64 <2074000000>;
 			opp-microvolt = <987500>;
+			required-opps = <&dram_opp_high>;
 		};
 		opp-2139000000 {
 			opp-hz = /bits/ 64 <2139000000>;
 			opp-microvolt = <1025000>;
+			required-opps = <&dram_opp_high>;
 		};
 		opp-2215000000 {
 			opp-hz = /bits/ 64 <2215000000>;
 			opp-microvolt = <1068750>;
+			required-opps = <&dram_opp_high>;
 		};
 		opp-2301000000 {
 			opp-hz = /bits/ 64 <2301000000>;
 			opp-microvolt = <1118750>;
+			required-opps = <&dram_opp_high>;
 		};
 	};
 
@@ -586,66 +862,101 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 		opp-400000000 {
 			opp-hz = /bits/ 64 <400000000>;
 			opp-microvolt = <600000>;
+			required-opps = <&dram_opp_low>;
 		};
 		opp-501000000 {
 			opp-hz = /bits/ 64 <501000000>;
 			opp-microvolt = <631250>;
+			required-opps = <&dram_opp_low>;
 		};
 		opp-542000000 {
 			opp-hz = /bits/ 64 <542000000>;
 			opp-microvolt = <643750>;
+			required-opps = <&dram_opp_low>;
 		};
 		opp-643000000 {
 			opp-hz = /bits/ 64 <643000000>;
 			opp-microvolt = <675000>;
+			required-opps = <&dram_opp_low>;
 		};
 		opp-745000000 {
 			opp-hz = /bits/ 64 <745000000>;
 			opp-microvolt = <706250>;
+			required-opps = <&dram_opp_low>;
 		};
 		opp-846000000 {
 			opp-hz = /bits/ 64 <846000000>;
 			opp-microvolt = <737500>;
+			required-opps = <&dram_opp_low>;
 		};
 		opp-948000000 {
 			opp-hz = /bits/ 64 <948000000>;
 			opp-microvolt = <768750>;
+			required-opps = <&dram_opp_low>;
 		};
 		opp-1050000000 {
 			opp-hz = /bits/ 64 <1050000000>;
 			opp-microvolt = <800000>;
+			required-opps = <&dram_opp_low>;
 		};
 		opp-1138000000 {
 			opp-hz = /bits/ 64 <1138000000>;
 			opp-microvolt = <837500>;
+			required-opps = <&dram_opp_low>;
 		};
 		opp-1226000000 {
 			opp-hz = /bits/ 64 <1226000000>;
 			opp-microvolt = <875000>;
+			required-opps = <&dram_opp_low>;
 		};
 		opp-1314000000 {
 			opp-hz = /bits/ 64 <1314000000>;
 			opp-microvolt = <912500>;
+			required-opps = <&dram_opp_mid>;
 		};
 		opp-1402000000 {
 			opp-hz = /bits/ 64 <1402000000>;
 			opp-microvolt = <950000>;
+			required-opps = <&dram_opp_mid>;
 		};
 		opp-1491000000 {
 			opp-hz = /bits/ 64 <1491000000>;
 			opp-microvolt = <987500>;
+			required-opps = <&dram_opp_mid>;
 		};
 		opp-1579000000 {
 			opp-hz = /bits/ 64 <1579000000>;
 			opp-microvolt = <1025000>;
+			required-opps = <&dram_opp_mid>;
 		};
 		opp-1682000000 {
 			opp-hz = /bits/ 64 <1682000000>;
 			opp-microvolt = <1068750>;
+			required-opps = <&dram_opp_high>;
 		};
 		opp-1800000000 {
 			opp-hz = /bits/ 64 <1800000000>;
 			opp-microvolt = <1118750>;
+			required-opps = <&dram_opp_high>;
+		};
+	};
+
+	dram_opp: opp-table-dram {
+		compatible = "operating-points-v2";
+
+		dram_opp_low: opp-1534000000 {
+			opp-hz = /bits/ 64 <1534000000>;
+			opp-level = <0>;
+		};
+
+		dram_opp_mid: opp-2392000000 {
+			opp-hz = /bits/ 64 <2392000000>;
+			opp-level = <3>;
+		};
+
+		dram_opp_high: opp-3200000000 {
+			opp-hz = /bits/ 64 <3200000000>;
+			opp-level = <5>;
 		};
 	};
 };
@@ -674,6 +985,8 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 };
 
 &cpu0 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&cpu_off_b>;
 	clock-frequency = <2301000000>;
 	clocks = <&mcucfg CLK_MCU_MP0_SEL>, <&clk26m>;
 	clock-names = "cpu", "intermediate";
@@ -683,6 +996,8 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 };
 
 &cpu1 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&cpu_off_b>;
 	clock-frequency = <2301000000>;
 	clocks = <&mcucfg CLK_MCU_MP0_SEL>, <&clk26m>;
 	clock-names = "cpu", "intermediate";
@@ -692,6 +1007,8 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 };
 
 &cpu2 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&cpu_off_b>;
 	clock-frequency = <2301000000>;
 	clocks = <&mcucfg CLK_MCU_MP0_SEL>, <&clk26m>;
 	clock-names = "cpu", "intermediate";
@@ -701,6 +1018,8 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 };
 
 &cpu3 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&cpu_off_b>;
 	clock-frequency = <2301000000>;
 	clocks = <&mcucfg CLK_MCU_MP0_SEL>, <&clk26m>;
 	clock-names = "cpu", "intermediate";
@@ -710,6 +1029,8 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 };
 
 &cpu4 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&cpu_off_l>;
 	clock-frequency = <1800000000>;
 	clocks = <&mcucfg CLK_MCU_MP1_SEL>, <&clk26m>;
 	clock-names = "cpu", "intermediate";
@@ -719,6 +1040,8 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 };
 
 &cpu5 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&cpu_off_l>;
 	clock-frequency = <1800000000>;
 	clocks = <&mcucfg CLK_MCU_MP1_SEL>, <&clk26m>;
 	clock-names = "cpu", "intermediate";
@@ -728,6 +1051,8 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 };
 
 &cpu6 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&cpu_off_l>;
 	clock-frequency = <1800000000>;
 	clocks = <&mcucfg CLK_MCU_MP1_SEL>, <&clk26m>;
 	clock-names = "cpu", "intermediate";
@@ -737,6 +1062,8 @@ usb_otg_vbus_switch: regulator-usb-otg-vbus {
 };
 
 &cpu7 {
+	#cooling-cells = <2>;
+	cpu-idle-states = <&cpu_off_l>;
 	clock-frequency = <1800000000>;
 	clocks = <&mcucfg CLK_MCU_MP1_SEL>, <&clk26m>;
 	clock-names = "cpu", "intermediate";
@@ -935,16 +1262,13 @@ pmic@34 {
 		vaud28-supply = <&mt6357_vaud28_reg>;
 	};
 
-	mt6357_battery: battery {
-		compatible = "mediatek,mt6357-battery";
-		io-channels = <&pmic_adc MT6357_AUXADC_BATADC>,
-			      <&pmic_adc MT6357_AUXADC_BAT_TEMP>;
-		io-channel-names = "batadc", "battemp";
+	fuel-gauge {
+		compatible = "mediatek,mt6357-fuel-gauge";
 		monitored-battery = <&bat_profile>;
 		power-supplies = <&mt6370_charger>;
-		mediatek,r-fg-mohm = <10>;
-		mediatek,rbat-pull-up-ohms = <16900>;
-		mediatek,rbat-pull-up-mv = <1800>;
+		io-channels = <&pmic_adc MT6357_AUXADC_BATADC>;
+		io-channel-names = "voltage";
+		shunt-resistor-micro-ohms = <10000>;
 	};
 };
 
@@ -1446,6 +1770,52 @@ pmic@34 {
 	};
 };
 
+&{/cpus} {
+	idle-states {
+		entry-method = "psci";
+
+		/* MCDI keeps deep idle disabled until explicitly enabled. */
+		cpu_off_b: cpu-off-b {
+			compatible = "arm,idle-state";
+			arm,psci-suspend-param = <0x01010001>;
+			local-timer-stop;
+			entry-latency-us = <100>;
+			exit-latency-us = <500>;
+			min-residency-us = <1500>;
+		};
+
+		cpu_off_l: cpu-off-l {
+			compatible = "arm,idle-state";
+			arm,psci-suspend-param = <0x01010001>;
+			local-timer-stop;
+			entry-latency-us = <100>;
+			exit-latency-us = <500>;
+			min-residency-us = <4500>;
+		};
+	};
+};
+
+&auxadc {
+	status = "okay";
+};
+
+&cirq {
+	status = "okay";
+};
+
+&mcdi {
+	status = "okay";
+};
+
+&spm_sleep {
+	mediatek,spmfw-idx = <1>;
+	status = "okay";
+};
+
+&thermal {
+	status = "okay";
+};
+
 &uart0 {
 	status = "okay";
 };
@@ -1470,6 +1840,11 @@ pmic@34 {
 				regulator-max-microvolt = <800000>;
 				regulator-always-on;
 			};
+		};
+
+		dram {
+			compatible = "mediatek,mt6765-dvfsrc-dram";
+			operating-points-v2 = <&dram_opp>;
 		};
 	};
 };
