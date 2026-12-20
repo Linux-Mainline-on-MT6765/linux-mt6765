@@ -705,21 +705,32 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
 		return dev_err_probe(&pdev->dev, PTR_ERR(dvfsrc->clk),
 				     "Couldn't get and enable DVFSRC clock\n");
 
-	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_INIT,
-		      0, 0, 0, 0, 0, 0, &ares);
-	if (ares.a0) {
-		if (!dvfsrc->dvd->legacy_start)
-			return dev_err_probe(&pdev->dev, -EINVAL,
-					     "DVFSRC init failed: %lu\n",
-					     ares.a0);
-		/*
-		 * Older firmware has no DVFSRC SMC. The SPM firmware entry is
-		 * chosen from the board, so a single OPP table serves it.
-		 */
+	/*
+	 * The TB-X306X firmware returns success for the newer DVFSRC SMCs
+	 * without configuring or starting the controller. Use its legacy
+	 * VCOREFS interface instead of relying on that return value.
+	 */
+	if (of_machine_is_compatible("lenovo,tbx306x") &&
+	    dvfsrc->dvd->legacy_start) {
 		legacy = true;
 		dvfsrc->dram_type = 0;
 	} else {
-		dvfsrc->dram_type = ares.a1;
+		arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL,
+			      MTK_SIP_DVFSRC_INIT, 0, 0, 0, 0, 0, 0, &ares);
+		if (ares.a0) {
+			if (!dvfsrc->dvd->legacy_start)
+				return dev_err_probe(&pdev->dev, -EINVAL,
+						     "DVFSRC init failed: %lu\n",
+						     ares.a0);
+			/*
+			 * Older firmware has no DVFSRC SMC. The SPM firmware entry
+			 * is chosen from the board, so a single OPP table serves it.
+			 */
+			legacy = true;
+			dvfsrc->dram_type = 0;
+		} else {
+			dvfsrc->dram_type = ares.a1;
+		}
 	}
 	dev_dbg(&pdev->dev, "DRAM Type: %d\n", dvfsrc->dram_type);
 
