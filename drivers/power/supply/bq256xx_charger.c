@@ -434,33 +434,51 @@ static const struct reg_default bq25618_619_reg_defs[] = {
 	{BQ256XX_CHARGER_CONTROL_4, 0x75},
 };
 
-static int bq256xx_get_state(struct bq256xx_device *bq,
-				struct bq256xx_state *state)
+static int bq256xx_read_charge_status(struct bq256xx_device *bq,
+				      struct bq256xx_state *state)
 {
-	unsigned int charger_status_0;
-	unsigned int charger_status_1;
+	unsigned int status;
 	int ret;
 
-	ret = regmap_read(bq->regmap, BQ256XX_CHARGER_STATUS_0,
-						&charger_status_0);
+	ret = regmap_read(bq->regmap, BQ256XX_CHARGER_STATUS_0, &status);
 	if (ret)
 		return ret;
 
-	ret = regmap_read(bq->regmap, BQ256XX_CHARGER_STATUS_1,
-						&charger_status_1);
-	if (ret)
-		return ret;
-
-	state->vbus_stat = charger_status_0 & BQ256XX_VBUS_STAT_MASK;
-	state->chrg_stat = charger_status_0 & BQ256XX_CHRG_STAT_MASK;
-	state->online = charger_status_0 & BQ256XX_PG_STAT_MASK;
-
-	state->wdt_fault = charger_status_1 & BQ256XX_WDT_FAULT_MASK;
-	state->bat_fault = charger_status_1 & BQ256XX_BAT_FAULT_MASK;
-	state->chrg_fault = charger_status_1 & BQ256XX_CHRG_FAULT_MASK;
-	state->ntc_fault = charger_status_1 & BQ256XX_NTC_FAULT_MASK;
+	state->vbus_stat = status & BQ256XX_VBUS_STAT_MASK;
+	state->chrg_stat = status & BQ256XX_CHRG_STAT_MASK;
+	state->online = status & BQ256XX_PG_STAT_MASK;
 
 	return 0;
+}
+
+static int bq256xx_read_fault_status(struct bq256xx_device *bq,
+				     struct bq256xx_state *state)
+{
+	unsigned int status;
+	int ret;
+
+	ret = regmap_read(bq->regmap, BQ256XX_CHARGER_STATUS_1, &status);
+	if (ret)
+		return ret;
+
+	state->wdt_fault = status & BQ256XX_WDT_FAULT_MASK;
+	state->bat_fault = status & BQ256XX_BAT_FAULT_MASK;
+	state->chrg_fault = status & BQ256XX_CHRG_FAULT_MASK;
+	state->ntc_fault = status & BQ256XX_NTC_FAULT_MASK;
+
+	return 0;
+}
+
+static int bq256xx_get_state(struct bq256xx_device *bq,
+			     struct bq256xx_state *state)
+{
+	int ret;
+
+	ret = bq256xx_read_charge_status(bq, state);
+	if (ret)
+		return ret;
+
+	return bq256xx_read_fault_status(bq, state);
 }
 
 static int bq256xx_set_charge_type(struct bq256xx_device *bq, int type)
@@ -1031,12 +1049,24 @@ static int bq256xx_get_charger_property(struct power_supply *psy,
 				union power_supply_propval *val)
 {
 	struct bq256xx_device *bq = power_supply_get_drvdata(psy);
-	struct bq256xx_state state;
+	struct bq256xx_state state = {};
 	int ret = 0;
 
-	mutex_lock(&bq->lock);
-	ret = bq256xx_get_state(bq, &state);
-	mutex_unlock(&bq->lock);
+	/* Only health needs the latched fault register. */
+	switch (psp) {
+	case POWER_SUPPLY_PROP_STATUS:
+	case POWER_SUPPLY_PROP_USB_TYPE:
+	case POWER_SUPPLY_PROP_CHARGE_TYPES:
+	case POWER_SUPPLY_PROP_CHARGE_TYPE:
+	case POWER_SUPPLY_PROP_ONLINE:
+		ret = bq256xx_read_charge_status(bq, &state);
+		break;
+	case POWER_SUPPLY_PROP_HEALTH:
+		ret = bq256xx_read_fault_status(bq, &state);
+		break;
+	default:
+		break;
+	}
 	if (ret)
 		return ret;
 
@@ -1203,16 +1233,6 @@ static int bq256xx_get_charger_property(struct power_supply *psy,
 		break;
 
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
-		ret = bq->chip_info->bq256xx_get_ichg(bq);
-		if (ret < 0)
-			return ret;
-		val->intval = ret;
-		break;
-
-	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
-		val->intval = bq->init_data.ichg_max;
-		break;
-
 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT:
 		ret = bq->chip_info->bq256xx_get_ichg(bq);
 		if (ret < 0)
@@ -1220,6 +1240,7 @@ static int bq256xx_get_charger_property(struct power_supply *psy,
 		val->intval = ret;
 		break;
 
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT_MAX:
 		val->intval = bq->init_data.ichg_max;
 		break;
@@ -1242,7 +1263,7 @@ static int bq256xx_get_charger_property(struct power_supply *psy,
 		return -EINVAL;
 	}
 
-	return ret;
+	return 0;
 }
 
 enum bq256xx_state_change {
