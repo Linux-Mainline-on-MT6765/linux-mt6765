@@ -53,6 +53,7 @@ struct mt6765_mt6357_priv {
 	struct snd_soc_jack_pin hp_jack_pins[2];
 	struct snd_soc_jack_gpio hp_jack_gpio;
 	bool jack_gpio_added;
+	/* Serializes playback and capture pin state updates. */
 	struct mutex pin_lock;
 	unsigned int playback_active;
 	unsigned int capture_active;
@@ -257,7 +258,7 @@ static int mt6765_mt6357_ext_spk_event(struct snd_soc_dapm_widget *w,
 		for (i = 0; i < priv->speaker_amps->ndescs; i++)
 			gpiod_set_value_cansleep(priv->speaker_amps->desc[i],
 						 0);
-		udelay(500);
+		usleep_range(500, 600);
 		break;
 	}
 
@@ -466,6 +467,18 @@ static struct snd_soc_card mt6765_mt6357_soc_card = {
 	.num_dapm_routes = ARRAY_SIZE(mt6765_mt6357_routes),
 };
 
+static void mt6765_mt6357_put_aux_devs(void *data)
+{
+	struct snd_soc_card *card = data;
+	struct snd_soc_aux_dev *aux;
+	int i;
+
+	for_each_card_pre_auxs(card, i, aux)
+		of_node_put(aux->dlc.of_node);
+	card->aux_dev = NULL;
+	card->num_aux_devs = 0;
+}
+
 static int mt6765_mt6357_dev_probe(struct mtk_soc_card_data *soc_card_data, bool legacy)
 {
 	struct mtk_platform_card_data *card_data = soc_card_data->card_data;
@@ -483,6 +496,11 @@ static int mt6765_mt6357_dev_probe(struct mtk_soc_card_data *soc_card_data, bool
 
 	if (of_property_present(dev->of_node, "aux-devs")) {
 		ret = snd_soc_of_parse_aux_devs(card, "aux-devs");
+		if (ret) {
+			mt6765_mt6357_put_aux_devs(card);
+			goto err;
+		}
+		ret = devm_add_action_or_reset(dev, mt6765_mt6357_put_aux_devs, card);
 		if (ret)
 			goto err;
 	}
@@ -523,8 +541,6 @@ static int mt6765_mt6357_dev_probe(struct mtk_soc_card_data *soc_card_data, bool
 	return 0;
 
 err:
-	if (legacy)
-		clean_card_reference(card);
 	return ret;
 }
 
@@ -544,16 +560,50 @@ MODULE_DEVICE_TABLE(of, mt6765_mt6357_dt_match);
 
 static int mt6765_mt6357_probe(struct platform_device *pdev)
 {
-	mt6765_mt6357_soc_card.controls = NULL;
-	mt6765_mt6357_soc_card.num_controls = 0;
-	mt6765_mt6357_soc_card.dapm_widgets = mt6765_mt6357_widgets;
-	mt6765_mt6357_soc_card.num_dapm_widgets = ARRAY_SIZE(mt6765_mt6357_widgets);
-	mt6765_mt6357_soc_card.dapm_routes = mt6765_mt6357_routes;
-	mt6765_mt6357_soc_card.num_dapm_routes = ARRAY_SIZE(mt6765_mt6357_routes);
-	mt6765_mt6357_soc_card.num_links =
+	struct device *dev = &pdev->dev;
+	struct mtk_soundcard_pdata pdata = mt6765_mt6357_card;
+	struct mtk_platform_card_data *card_data;
+	struct snd_soc_dai_link *links;
+	struct snd_soc_card *card;
+	int i;
+
+	card_data = devm_kmemdup(dev, pdata.card_data, sizeof(*card_data), GFP_KERNEL);
+	card = devm_kmemdup(dev, &mt6765_mt6357_soc_card, sizeof(*card), GFP_KERNEL);
+	links = devm_kmemdup(dev, mt6765_mt6357_dais, sizeof(mt6765_mt6357_dais),
+			     GFP_KERNEL);
+	if (!card_data || !card || !links)
+		return -ENOMEM;
+
+	for (i = 0; i < ARRAY_SIZE(mt6765_mt6357_dais); i++) {
+		struct snd_soc_dai_link *link = &links[i];
+		size_t size;
+
+		if (link->num_cpus) {
+			size = sizeof(*link->cpus) * link->num_cpus;
+			link->cpus = devm_kmemdup(dev, link->cpus, size, GFP_KERNEL);
+			if (!link->cpus)
+				return -ENOMEM;
+		}
+		if (link->num_codecs) {
+			size = sizeof(*link->codecs) * link->num_codecs;
+			link->codecs = devm_kmemdup(dev, link->codecs, size, GFP_KERNEL);
+			if (!link->codecs)
+				return -ENOMEM;
+		}
+		if (link->num_platforms) {
+			size = sizeof(*link->platforms) * link->num_platforms;
+			link->platforms = devm_kmemdup(dev, link->platforms, size, GFP_KERNEL);
+			if (!link->platforms)
+				return -ENOMEM;
+		}
+	}
+	card->dai_link = links;
+	card->num_links =
 		of_property_read_bool(pdev->dev.of_node, "mediatek,connsys-fm") ?
 		ARRAY_SIZE(mt6765_mt6357_dais) : DAI_LINK_FM_I2S;
-	return mtk_soundcard_common_probe(pdev);
+	card_data->card = card;
+	pdata.card_data = card_data;
+	return mtk_soundcard_probe_with_data(pdev, &pdata);
 }
 
 static struct platform_driver mt6765_mt6357_driver = {
