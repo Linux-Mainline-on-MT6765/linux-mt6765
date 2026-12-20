@@ -7,7 +7,7 @@ $schema: http://devicetree.org/meta-schemas/core.yaml#
 title: MediaTek MT6765 and MT6357 sound card
 
 maintainers:
-  - Yassin D. <yassin@example.com>
+  - Yassin D. <yassinrsocial@proton.me>
 
 properties:
   compatible:
