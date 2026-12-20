@@ -216,13 +216,13 @@ struct mtk_pmic_auxadc_info {
 #define MTK_PMIC_IIO_CHAN_COMMON(_model, _name, _ch_idx, _adc_idx, _nbits,	\
 				 _ch_type)				\
 	.type = _ch_type,							\
+	.datasheet_name = __stringify(_name),					\
 	.channel = _model##_AUXADC_##_ch_idx,					\
 	.address = _adc_idx,							\
 	.scan_index = PMIC_AUXADC_CHAN_##_ch_idx,				\
-	.datasheet_name = __stringify(_name),					\
-	.scan_type =  {								\
-		.sign = 'u',							\
+	.scan_type = {								\
 		.realbits = _nbits,						\
+		.sign = 'u',							\
 		.storagebits = 16,						\
 		.endianness = IIO_CPU						\
 	},									\
@@ -741,7 +741,8 @@ static int mt6359_auxadc_sample_adc_val(struct mt6359_auxadc *adc_dev,
 }
 
 static int mt6359_auxadc_read_adc(struct mt6359_auxadc *adc_dev,
-				  const struct iio_chan_spec *chan, int *out)
+				 const struct iio_chan_spec *chan, int *out,
+				 bool *stop_failed)
 {
 	const struct mtk_pmic_auxadc_info *cinfo = adc_dev->chip_info;
 	const struct mtk_pmic_auxadc_chan *desc = &cinfo->desc[chan->scan_index];
@@ -768,11 +769,8 @@ static int mt6359_auxadc_read_adc(struct mt6359_auxadc *adc_dev,
 	 * value is good regardless of if the ADC could be stopped.
 	 *
 	 * Note that if the ADC cannot be stopped but sampling was ok, this
-	 * function will not return any error, but will set the timed_out
-	 * status: this is not critical, as the ADC may auto recover and auto
-	 * stop after some time (depending on the PMIC model); if not, the next
-	 * read attempt will return -ETIMEDOUT and, for models that support it,
-	 * reset will be triggered.
+	 * function will not return any error, but will record the failed stop
+	 * so a following timeout can trigger recovery on supported PMICs.
 	 */
 	if (mt6357_dcxo) {
 		ret = regmap_update_bits(regmap, MT6357_AUXADC_DCXO_MDRT_2,
@@ -786,8 +784,8 @@ static int mt6359_auxadc_read_adc(struct mt6359_auxadc *adc_dev,
 
 	adc_stop_err = regmap_write(regmap, cinfo->regs[desc->req_idx], 0);
 	if (adc_stop_err) {
-		dev_warn(adc_dev->dev, "Could not stop the ADC: %d\n,", adc_stop_err);
-		adc_dev->timed_out = true;
+		dev_warn(adc_dev->dev, "Could not stop the ADC: %d\n", adc_stop_err);
+		*stop_failed = true;
 	}
 
 	if (mt6357_dcxo) {
@@ -801,23 +799,66 @@ static int mt6359_auxadc_read_adc(struct mt6359_auxadc *adc_dev,
 		}
 	}
 
-	/* If any sampling error occurred, the retrieved value is invalid */
-	if (ret)
-		return ret;
-
-	/* ...and deactivate the ADC GPIO if previously done */
+	/* Release any external pull-up even when sampling failed. */
 	if (desc->ext_sel_idx >= 0) {
 		ext_sel = FIELD_PREP(MT6363_EXT_PURES_MASK, MT6363_PULLUP_RES_OPEN);
 
-		ret = regmap_update_bits(regmap, cinfo->regs[desc->ext_sel_idx],
-					 MT6363_EXT_PURES_MASK, ext_sel);
-		if (ret)
-			return ret;
+		mux_err = regmap_update_bits(regmap, cinfo->regs[desc->ext_sel_idx],
+					     MT6363_EXT_PURES_MASK, ext_sel);
+		if (mux_err) {
+			dev_warn_ratelimited(adc_dev->dev,
+					     "Could not release ADC pull-up: %d\n",
+					     mux_err);
+			if (!ret)
+				ret = mux_err;
+		}
 	}
+
+	if (ret)
+		return ret;
 
 	/* Everything went fine, give back the ADC reading */
 	*out = val & GENMASK(chan->scan_type.realbits - 1, 0);
 	return 0;
+}
+
+static int mt6359_auxadc_read_channel(struct mt6359_auxadc *adc_dev,
+				      const struct iio_chan_spec *chan, int *out)
+{
+	const struct mtk_pmic_auxadc_info *cinfo = adc_dev->chip_info;
+	bool stop_failed = false;
+	int ret;
+
+	guard(mutex)(&adc_dev->lock);
+
+	switch (chan->scan_index) {
+	case PMIC_AUXADC_CHAN_IBAT:
+		if (!cinfo->read_imp)
+			return -EOPNOTSUPP;
+		ret = cinfo->read_imp(adc_dev, chan, NULL, out);
+		break;
+	case PMIC_AUXADC_CHAN_VBAT:
+		if (!cinfo->read_imp)
+			return -EOPNOTSUPP;
+		ret = cinfo->read_imp(adc_dev, chan, out, NULL);
+		break;
+	default:
+		ret = mt6359_auxadc_read_adc(adc_dev, chan, out, &stop_failed);
+		break;
+	}
+
+	/* Keep recovery serialized with conversion and request cleanup. */
+	if (ret == -ETIMEDOUT) {
+		if (adc_dev->timed_out && !cinfo->no_reset) {
+			dev_warn(adc_dev->dev, "Resetting stuck ADC!\n");
+			mt6359_auxadc_reset(adc_dev);
+		}
+		adc_dev->timed_out = true;
+	} else if (!ret || stop_failed) {
+		adc_dev->timed_out = stop_failed;
+	}
+
+	return ret;
 }
 
 static int mt6359_auxadc_read_label(struct iio_dev *indio_dev,
@@ -853,9 +894,7 @@ static int mt6357_auxadc_temp_processed(struct mt6359_auxadc *adc_dev,
 		return -EINVAL;
 	}
 
-	scoped_guard(mutex, &adc_dev->lock) {
-		ret = mt6359_auxadc_read_adc(adc_dev, chan, &raw);
-	}
+	ret = mt6359_auxadc_read_channel(adc_dev, chan, &raw);
 	if (ret)
 		return ret;
 
@@ -885,43 +924,8 @@ static int mt6359_auxadc_read_raw(struct iio_dev *indio_dev,
 		return IIO_VAL_FRACTIONAL;
 	}
 
-	scoped_guard(mutex, &adc_dev->lock) {
-		switch (chan->scan_index) {
-		case PMIC_AUXADC_CHAN_IBAT:
-			if (!adc_dev->chip_info->read_imp)
-				return -EOPNOTSUPP;
-
-			ret = adc_dev->chip_info->read_imp(adc_dev, chan, NULL, val);
-			break;
-		case PMIC_AUXADC_CHAN_VBAT:
-			if (!adc_dev->chip_info->read_imp)
-				return -EOPNOTSUPP;
-
-			ret = adc_dev->chip_info->read_imp(adc_dev, chan, val, NULL);
-			break;
-		default:
-			ret = mt6359_auxadc_read_adc(adc_dev, chan, val);
-			break;
-		}
-	}
-
-	if (ret) {
-		/*
-		 * If we get more than one timeout, it's possible that the
-		 * AUXADC is stuck: perform a full reset to recover it.
-		 */
-		if (ret == -ETIMEDOUT) {
-			if (adc_dev->timed_out) {
-				dev_warn(adc_dev->dev, "Resetting stuck ADC!\r\n");
-				mt6359_auxadc_reset(adc_dev);
-			}
-			adc_dev->timed_out = true;
-		}
-		return ret;
-	}
-	adc_dev->timed_out = false;
-
-	return IIO_VAL_INT;
+	ret = mt6359_auxadc_read_channel(adc_dev, chan, val);
+	return ret ? ret : IIO_VAL_INT;
 }
 
 static const struct iio_info mt6359_auxadc_iio_info = {
