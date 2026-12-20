@@ -113,10 +113,16 @@ static int mt6357_fg_read_voltage(struct mt6357_fg *fg, int *voltage_uv)
 	return 0;
 }
 
-static int mt6357_fg_read_snapshot(struct mt6357_fg *fg, s64 *current_ua,
-				   s64 *charge_uah)
+/* Each channel starts at its first latched data register. */
+enum mt6357_fg_channel {
+	MT6357_FG_CURRENT = MT6357_FGADC_CUR_CON0,
+	MT6357_FG_CHARGE = MT6357_FGADC_CAR_CON0,
+};
+
+static int mt6357_fg_read_gauge(struct mt6357_fg *fg,
+				enum mt6357_fg_channel channel, s64 *value)
 {
-	unsigned int status, cur_raw, car0, car1;
+	unsigned int status, low, high;
 	int ret, release_ret, restore_ret;
 
 	mutex_lock(&fg->lock);
@@ -134,17 +140,9 @@ static int mt6357_fg_read_snapshot(struct mt6357_fg *fg, s64 *current_ua,
 	if (ret)
 		goto release;
 
-	ret = regmap_read(fg->regmap, MT6357_FGADC_CUR_CON0, &cur_raw);
-	if (ret)
-		goto release;
-
-	ret = regmap_read(fg->regmap, MT6357_FGADC_CAR_CON0, &car0);
-	if (ret)
-		goto release;
-
-	ret = regmap_read(fg->regmap, MT6357_FGADC_CAR_CON1, &car1);
-	if (ret)
-		goto release;
+	ret = regmap_read(fg->regmap, channel, &low);
+	if (!ret && channel == MT6357_FG_CHARGE)
+		ret = regmap_read(fg->regmap, MT6357_FGADC_CAR_CON1, &high);
 
 release:
 	release_ret = regmap_update_bits(fg->regmap, MT6357_FGADC_CON1,
@@ -166,14 +164,14 @@ release:
 		ret = release_ret;
 
 	if (!ret) {
-		*current_ua =
-			mt6357_fg_scale(mt6357_fg_decode_current(cur_raw),
-					MT6357_FG_CURRENT_LSB_NA,
-					fg->shunt_uohm);
-		*charge_uah =
-			mt6357_fg_scale(mt6357_fg_decode_charge(car0, car1),
-					MT6357_FG_CHARGE_LSB_NAH,
-					fg->shunt_uohm);
+		if (channel == MT6357_FG_CHARGE)
+			*value = mt6357_fg_scale(mt6357_fg_decode_charge(low, high),
+						 MT6357_FG_CHARGE_LSB_NAH,
+						 fg->shunt_uohm);
+		else
+			*value = mt6357_fg_scale(mt6357_fg_decode_current(low),
+						 MT6357_FG_CURRENT_LSB_NA,
+						 fg->shunt_uohm);
 	}
 
 	mutex_unlock(&fg->lock);
@@ -191,7 +189,7 @@ static int mt6357_fg_read_avg_sample(struct mt6357_fg *fg,
 				     enum mt6357_fg_avg_mode mode,
 				     s64 *sample)
 {
-	s64 current_ua, charge_uah;
+	s64 current_ua;
 	int voltage_uv;
 	int ret;
 
@@ -203,16 +201,12 @@ static int mt6357_fg_read_avg_sample(struct mt6357_fg *fg,
 		*sample = voltage_uv;
 		return 0;
 	case MT6357_FG_AVG_CURRENT:
-		ret = mt6357_fg_read_snapshot(fg, &current_ua, &charge_uah);
-		if (ret)
-			return ret;
-		*sample = current_ua;
-		return 0;
+		return mt6357_fg_read_gauge(fg, MT6357_FG_CURRENT, sample);
 	case MT6357_FG_AVG_POWER:
 		ret = mt6357_fg_read_voltage(fg, &voltage_uv);
 		if (ret)
 			return ret;
-		ret = mt6357_fg_read_snapshot(fg, &current_ua, &charge_uah);
+		ret = mt6357_fg_read_gauge(fg, MT6357_FG_CURRENT, &current_ua);
 		if (ret)
 			return ret;
 		*sample = (s64)voltage_uv * current_ua / 1000000;
@@ -232,8 +226,6 @@ static int mt6357_fg_read_avg(struct mt6357_fg *fg,
 	/*
 	 * A short bounded burst of samples: four reads over a few
 	 * milliseconds, without a worker or any ADC configuration change.
-	 * The charge counter returned by the same snapshot is intentionally
-	 * ignored; CHARGE_COUNTER keeps its single-snapshot semantics.
 	 */
 	for (i = 0; i < MT6357_FG_AVG_SAMPLES; i++) {
 		s64 sample;
@@ -285,7 +277,7 @@ static int mt6357_fg_read_capacity(struct mt6357_fg *fg, int *capacity)
 
 static int mt6357_fg_read_power(struct mt6357_fg *fg, int *power_uw)
 {
-	s64 current_ua, charge_uah;
+	s64 current_ua;
 	int voltage_uv;
 	int ret;
 
@@ -293,7 +285,7 @@ static int mt6357_fg_read_power(struct mt6357_fg *fg, int *power_uw)
 	if (ret)
 		return ret;
 
-	ret = mt6357_fg_read_snapshot(fg, &current_ua, &charge_uah);
+	ret = mt6357_fg_read_gauge(fg, MT6357_FG_CURRENT, &current_ua);
 	if (ret)
 		return ret;
 
@@ -329,7 +321,7 @@ static int mt6357_fg_get_property(struct power_supply *psy,
 			return 0;
 		}
 
-		ret = mt6357_fg_read_snapshot(fg, &current_ua, &charge_uah);
+		ret = mt6357_fg_read_gauge(fg, MT6357_FG_CURRENT, &current_ua);
 		if (ret)
 			return ret;
 
@@ -387,7 +379,7 @@ static int mt6357_fg_get_property(struct power_supply *psy,
 		val->intval = 1;
 		return 0;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
-		ret = mt6357_fg_read_snapshot(fg, &current_ua, &charge_uah);
+		ret = mt6357_fg_read_gauge(fg, MT6357_FG_CURRENT, &current_ua);
 		if (ret)
 			return ret;
 
@@ -402,7 +394,7 @@ static int mt6357_fg_get_property(struct power_supply *psy,
 		return mt6357_fg_read_avg(fg, MT6357_FG_AVG_POWER,
 					  &val->intval);
 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
-		ret = mt6357_fg_read_snapshot(fg, &current_ua, &charge_uah);
+		ret = mt6357_fg_read_gauge(fg, MT6357_FG_CHARGE, &charge_uah);
 		if (ret)
 			return ret;
 
@@ -501,7 +493,8 @@ static int mt6357_fg_probe(struct platform_device *pdev)
 			if (of_device_is_compatible(sibling, "mediatek,mt6357-battery")) {
 				of_node_put(sibling);
 				of_node_put(parent);
-				return dev_err_probe(dev, -EINVAL, "multiple MT6357 gauges enabled\n");
+				return dev_err_probe(dev, -EINVAL,
+						     "multiple MT6357 gauges enabled\n");
 			}
 		}
 		of_node_put(parent);
