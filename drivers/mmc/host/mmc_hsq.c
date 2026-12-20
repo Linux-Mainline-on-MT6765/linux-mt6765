@@ -286,7 +286,7 @@ static int mmc_hsq_wait_for_idle(struct mmc_host *mmc)
 	return ret;
 }
 
-static void mmc_hsq_disable(struct mmc_host *mmc)
+static int mmc_hsq_stop(struct mmc_host *mmc)
 {
 	struct mmc_hsq *hsq = mmc->cqe_private;
 	u32 timeout = 500;
@@ -296,24 +296,35 @@ static void mmc_hsq_disable(struct mmc_host *mmc)
 
 	if (!hsq->enabled) {
 		spin_unlock_irq(&hsq->lock);
-		return;
+		return 0;
 	}
 
 	spin_unlock_irq(&hsq->lock);
 
-	ret = wait_event_timeout(hsq->wait_queue,
-				 mmc_hsq_queue_is_idle(hsq, &ret),
-				 msecs_to_jiffies(timeout));
-	if (ret == 0) {
-		pr_warn("could not stop mmc software queue\n");
-		return;
-	}
+	if (!wait_event_timeout(hsq->wait_queue,
+				mmc_hsq_queue_is_idle(hsq, &ret),
+				msecs_to_jiffies(timeout)))
+		return -EBUSY;
+	if (ret)
+		return ret;
 
 	spin_lock_irq(&hsq->lock);
 
-	hsq->enabled = false;
+	/* A request or recovery can start after the wait condition. */
+	if (hsq->mrq || hsq->qcnt || hsq->recovery_halt)
+		ret = -EBUSY;
+	else
+		hsq->enabled = false;
 
 	spin_unlock_irq(&hsq->lock);
+
+	return ret;
+}
+
+static void mmc_hsq_disable(struct mmc_host *mmc)
+{
+	if (mmc_hsq_stop(mmc))
+		pr_warn("could not stop mmc software queue\n");
 }
 
 static int mmc_hsq_enable(struct mmc_host *mmc, struct mmc_card *card)
@@ -377,9 +388,9 @@ int mmc_hsq_init(struct mmc_hsq *hsq, struct mmc_host *mmc)
 }
 EXPORT_SYMBOL_GPL(mmc_hsq_init);
 
-void mmc_hsq_suspend(struct mmc_host *mmc)
+int mmc_hsq_suspend(struct mmc_host *mmc)
 {
-	mmc_hsq_disable(mmc);
+	return mmc_hsq_stop(mmc);
 }
 EXPORT_SYMBOL_GPL(mmc_hsq_suspend);
 
