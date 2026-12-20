@@ -432,25 +432,31 @@ static int sx9310_read_thresh(struct sx_common_data *data,
 }
 
 static int sx9310_read_hysteresis(struct sx_common_data *data,
-				  const struct iio_chan_spec *chan, int *val)
+				 const struct iio_chan_spec *chan, int *val)
 {
-	unsigned int regval, pthresh;
-	int ret;
+	unsigned int regval;
+	int pthresh, ret;
 
-	ret = sx9310_read_thresh(data, chan, &pthresh);
-	if (ret < 0)
-		return ret;
+	if (sx9310_get_thresh_reg(chan->channel) < 0)
+		return -EINVAL;
+
+	guard(mutex)(&data->mutex);
 
 	ret = regmap_read(data->regmap, SX9310_REG_PROX_CTRL10, &regval);
 	if (ret)
 		return ret;
 
 	regval = FIELD_GET(SX9310_REG_PROX_CTRL10_HYST_MASK, regval);
-	if (regval)
-		*val = pthresh >> (5 - regval);
-	else
+	if (!regval) {
 		*val = 0;
+		return IIO_VAL_INT;
+	}
 
+	ret = sx9310_read_thresh(data, chan, &pthresh);
+	if (ret < 0)
+		return ret;
+
+	*val = pthresh >> (5 - regval);
 	return IIO_VAL_INT;
 }
 
@@ -549,31 +555,34 @@ static int sx9310_write_thresh(struct sx_common_data *data,
 }
 
 static int sx9310_write_hysteresis(struct sx_common_data *data,
-				   const struct iio_chan_spec *chan, int _val)
+				  const struct iio_chan_spec *chan, int val)
 {
-	unsigned int hyst, val = _val;
-	int ret, pthresh;
+	unsigned int hyst = 0;
+	int pthresh, ret;
 
-	ret = sx9310_read_thresh(data, chan, &pthresh);
-	if (ret < 0)
-		return ret;
-
-	if (val == 0)
-		hyst = 0;
-	else if (val == pthresh >> 2)
-		hyst = 3;
-	else if (val == pthresh >> 3)
-		hyst = 2;
-	else if (val == pthresh >> 4)
-		hyst = 1;
-	else
+	if (val < 0 || sx9310_get_thresh_reg(chan->channel) < 0)
 		return -EINVAL;
 
-	hyst = FIELD_PREP(SX9310_REG_PROX_CTRL10_HYST_MASK, hyst);
-
 	guard(mutex)(&data->mutex);
+
+	if (val) {
+		ret = sx9310_read_thresh(data, chan, &pthresh);
+		if (ret < 0)
+			return ret;
+
+		if (val == pthresh >> 2)
+			hyst = 3;
+		else if (val == pthresh >> 3)
+			hyst = 2;
+		else if (val == pthresh >> 4)
+			hyst = 1;
+		else
+			return -EINVAL;
+	}
+
 	return regmap_update_bits(data->regmap, SX9310_REG_PROX_CTRL10,
-				  SX9310_REG_PROX_CTRL10_HYST_MASK, hyst);
+				  SX9310_REG_PROX_CTRL10_HYST_MASK,
+				  FIELD_PREP(SX9310_REG_PROX_CTRL10_HYST_MASK, hyst));
 }
 
 static int sx9310_write_far_debounce(struct sx_common_data *data, int val)
@@ -664,7 +673,7 @@ static int sx9310_write_gain(struct sx_common_data *data,
 {
 	unsigned int gain, mask;
 
-	if (val <= 0)
+	if (val <= 0 || !is_power_of_2(val))
 		return -ERANGE;
 
 	gain = ilog2(val);
@@ -706,6 +715,8 @@ static int sx9310_write_raw(struct iio_dev *indio_dev,
 	case IIO_CHAN_INFO_SAMP_FREQ:
 		return sx9310_set_samp_freq(data, val, val2);
 	case IIO_CHAN_INFO_HARDWAREGAIN:
+		if (val2)
+			return -EINVAL;
 		return sx9310_write_gain(data, chan, val);
 	default:
 		return -EINVAL;
