@@ -313,7 +313,7 @@ static int mt6357_fg_get_property(struct power_supply *psy,
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_SCOPE:
-		val->intval = POWER_SUPPLY_SCOPE_DEVICE;
+		val->intval = POWER_SUPPLY_SCOPE_SYSTEM;
 		return 0;
 	case POWER_SUPPLY_PROP_MANUFACTURER:
 		val->strval = MT6357_FG_MANUFACTURER;
