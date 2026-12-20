@@ -89,8 +89,9 @@ static dma_addr_t musb_hsdma_addr36(struct musb_dma_controller *controller,
 
 	count = musb_read_hsdma_count(controller->base, bchannel);
 
-	return addr | ((dma_addr_t)((count & MUSB_HSDMA_HIGH_ADDR_MASK) >>
-				    MUSB_HSDMA_HIGH_ADDR_SHIFT) << 32);
+	return (dma_addr_t)((u64)addr |
+			    ((u64)((count & MUSB_HSDMA_HIGH_ADDR_MASK) >>
+				   MUSB_HSDMA_HIGH_ADDR_SHIFT) << 32));
 }
 
 static void dma_channel_release(struct dma_channel *channel);
@@ -196,7 +197,7 @@ static void configure_channel(struct dma_channel *channel,
 		csr |= 1 << MUSB_HSDMA_ADDR36_SHIFT;
 		musb_write_hsdma_addr(mbase, bchannel,
 				      lower_32_bits(dma_addr));
-		count |= ((u32)(dma_addr >> 32) & 0xf) <<
+		count |= (upper_32_bits(dma_addr) & 0xf) <<
 			 MUSB_HSDMA_HIGH_ADDR_SHIFT;
 		musb_write_hsdma_count(mbase, bchannel, count);
 	} else {
@@ -250,7 +251,7 @@ static int dma_channel_program(struct dma_channel *channel,
 		 */
 		if (len > MUSB_HSDMA_COUNT_MASK ||
 		    end > (1ULL << 36) ||
-		    (u64)lower_32_bits(dma_addr) + len > (1ULL << 32))
+		    (u64)lower_32_bits(dma_addr) + len >= (1ULL << 32))
 			return false;
 	}
 
@@ -328,6 +329,7 @@ irqreturn_t dma_controller_irq(int irq, void *private_data)
 	u8 int_hsdma;
 
 	dma_addr_t addr;
+	u64 transferred;
 	u32 count;
 	u16 csr;
 
@@ -373,18 +375,26 @@ irqreturn_t dma_controller_irq(int irq, void *private_data)
 					MUSB_DMA_STATUS_BUS_ABORT;
 			} else {
 				addr = musb_hsdma_addr36(controller, bchannel,
-						musb_read_hsdma_addr(mbase,
-								     bchannel));
-				channel->actual_len = addr
-					- musb_channel->start_addr;
+							 musb_read_hsdma_addr(mbase,
+									      bchannel));
+				transferred = addr - musb_channel->start_addr;
+				if (controller->addr36) {
+					if (addr < musb_channel->start_addr)
+						channel->actual_len = 0;
+					else
+						channel->actual_len =
+							min_t(u64, transferred, musb_channel->len);
+				} else {
+					channel->actual_len =
+						min_t(u32, transferred, musb_channel->len);
+				}
 
 				musb_dbg(musb, "ch %p, %pad -> %pad (%zu / %d) %s",
-					channel, &musb_channel->start_addr,
-					&addr, channel->actual_len,
-					musb_channel->len,
-					(channel->actual_len
-						< musb_channel->len) ?
-					"=> reconfig 0" : "=> complete");
+					 channel, &musb_channel->start_addr,
+					 &addr, channel->actual_len,
+					 musb_channel->len,
+					 (channel->actual_len < musb_channel->len) ?
+					 "=> reconfig 0" : "=> complete");
 
 				channel->status = MUSB_DMA_STATUS_FREE;
 
