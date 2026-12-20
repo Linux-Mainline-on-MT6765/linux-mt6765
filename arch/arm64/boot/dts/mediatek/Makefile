@@ -183,6 +183,7 @@ dtb-$(CONFIG_ARCH_MEDIATEK) += mt8395-radxa-nio-12l-8-hd-panel.dtbo
 mt8395-radxa-nio-12l-8-hd-panel-dtbs := mt8395-radxa-nio-12l.dtb mt8395-radxa-nio-12l-8-hd-panel.dtbo
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt8395-radxa-nio-12l-8-hd-panel.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt8516-pumpkin.dtb
+dtb-$(CONFIG_ARCH_MEDIATEK) += mt8768t-lenovo-tbx306f.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt8768t-lenovo-tbx306x.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt6765g-rmx2180.dtb
 
