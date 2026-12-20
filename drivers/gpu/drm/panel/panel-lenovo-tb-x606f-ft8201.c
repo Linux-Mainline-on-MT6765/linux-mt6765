@@ -17,8 +17,6 @@
 #include <drm/drm_panel.h>
 #include <drm/drm_probe_helper.h>
 
-#include <video/mipi_display.h>
-
 struct lenovo_tb_x606f_panel {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
@@ -67,8 +65,6 @@ static int lenovo_tb_x606f_panel_on(struct lenovo_tb_x606f_panel *ctx)
 {
 	struct mipi_dsi_device *dsi = ctx->dsi;
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
-	u8 power_mode;
-	ssize_t ret;
 
 	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 120);
@@ -84,23 +80,6 @@ static int lenovo_tb_x606f_panel_on(struct lenovo_tb_x606f_panel *ctx)
 
 	if (dsi_ctx.accum_err)
 		return dsi_ctx.accum_err;
-
-	ret = mipi_dsi_set_maximum_return_packet_size(dsi, 1);
-	if (ret < 0)
-		dev_warn(&dsi->dev,
-			 "failed to request one-byte DCS maximum return size: %zd\n",
-			 ret);
-
-	ret = mipi_dsi_dcs_read(dsi, MIPI_DCS_GET_POWER_MODE, &power_mode, 1);
-	if (ret == 1)
-		dev_info(&dsi->dev, "DCS power mode 0x%02x\n", power_mode);
-	else if (ret < 0)
-		dev_warn(&dsi->dev,
-			 "DCS 0x0a power-mode read failed: %zd\n", ret);
-	else
-		dev_warn(&dsi->dev,
-			 "DCS 0x0a power-mode read returned %zd bytes, expected exactly 1\n",
-			 ret);
 
 	/*
 	 * The vendor backlight path selects page 0x23 and then sends a
