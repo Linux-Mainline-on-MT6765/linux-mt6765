@@ -434,7 +434,7 @@
 						clock-names = "cam-0", "cam-1", "cam-2", "cam-3", "cam-4";
 					};
 
-					power-domain@MT6765_POWER_DOMAIN_VCODEC {
+					vcodec_pd: power-domain@MT6765_POWER_DOMAIN_VCODEC {
 						reg = <MT6765_POWER_DOMAIN_VCODEC>;
 
 						clocks = <&vcodecsys CLK_VENC_SET1_VENC>,

@@ -365,7 +365,6 @@
 		status = "okay";
 	};
 
-
 	aliases {
 		mmc0 = &mmc0;
 		mmc1 = &mmc1;
@@ -2381,11 +2380,35 @@
 	status = "disabled";
 };
 
-&u2phy {
-	reg = <0 0x11cc0e00 0 0x200>;
+/delete-node/ &u2phy;
+
+&{/soc} {
+	t-phy@11cc0e00 {
+		compatible = "mediatek,mt6765-tphy", "mediatek,generic-tphy-v1";
+		reg = <0 0x11cc0e00 0 0x200>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		tb_u2port: usb-phy@11cc0800 {
+			reg = <0 0x11cc0800 0 0x100>;
+			clocks = <&apmixed CLK_APMIXED_SSUSB26M>,
+				 <&topckgen CLK_TOP_USB20_48M_EN>;
+			clock-names = "ref", "da_ref";
+			#phy-cells = <1>;
+		};
+	};
 };
 
-&u2port {
-	clocks = <&apmixed CLK_APMIXED_SSUSB26M>,
-		 <&topckgen CLK_TOP_USB20_48M_EN>;
+&usb2 {
+	phys = <&tb_u2port PHY_TYPE_USB2>;
+};
+
+/*
+ * vcodecsys gates are inside this domain and depend on runtime PM.
+ * Use the external selector for the domain's noirq power transitions.
+ */
+&vcodec_pd {
+	clocks = <&topckgen CLK_TOP_MM_SEL>;
+	clock-names = "mm";
 };
