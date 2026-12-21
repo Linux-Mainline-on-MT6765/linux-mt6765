@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * Device Tree Overlay for Lenovo Tab M10 HD 2nd Gen (tb-x306x)
+ * Panel: BOE TV101WXM-LL0 (mipi_hx83102e_boe_video_800p)
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/gpio/gpio.h>
+
+&panel {
+	compatible = "boe,tv101wxm-ll0";
+	avdd-supply = <&lcd_avdd>;
+	avee-supply = <&lcd_avee>;
+	pp1800-supply = <&mt6357_vio18_reg>;
+	enable-gpios = <&pio 45 GPIO_ACTIVE_HIGH>;
+	backlight = <&mt6370_backlight>;
+};
