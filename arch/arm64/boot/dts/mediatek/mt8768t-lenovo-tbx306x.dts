@@ -1139,6 +1139,36 @@ status = "okay";
 	};
 };
 
+&i2c2 {
+	clock-frequency = <100000>;
+	mediatek,ch-offset = <0x100>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&camera_i2c2_pins>;
+	status = "okay";
+
+	camera-sensor@10 {
+		compatible = "samsung,s5k4h7yx";
+		reg = <0x10>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&camera_mclk0_pins>;
+		clocks = <&topckgen CLK_TOP_CAMTG_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_USB20_192M_D8>;
+		reset-gpios = <&pio 101 GPIO_ACTIVE_LOW>;
+		dovdd-supply = <&mt6357_vcamio_reg>;
+		avdd-supply = <&mt6357_vcama_reg>;
+		dvdd-supply = <&mt6357_vcamd_reg>;
+
+		port {
+			rear_camera_out: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <350000000>;
+				remote-endpoint = <&seninf_rear_in>;
+			};
+		};
+	};
+};
+
 &i2c5 {
 status = "okay";
 
@@ -1282,6 +1312,16 @@ pmic@34 {
 	};
 };
 
+&mt6357_vcama_reg {
+	regulator-min-microvolt = <2800000>;
+	regulator-max-microvolt = <2800000>;
+};
+
+&mt6357_vcamd_reg {
+	regulator-min-microvolt = <1200000>;
+	regulator-max-microvolt = <1200000>;
+};
+
 &mt6357_vdram_reg {
 	regulator-always-on;
 };
@@ -1312,6 +1352,21 @@ pmic@34 {
 };
 
 &pio {
+	camera_i2c2_pins: camera-i2c2-pins {
+		pins {
+			pinmux = <PINMUX_GPIO103__FUNC_SCL2>,
+				 <PINMUX_GPIO104__FUNC_SDA2>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+
+	camera_mclk0_pins: camera-mclk0-pins {
+		pins {
+			pinmux = <PINMUX_GPIO99__FUNC_CMMCLK0>;
+		};
+	};
+
 	gpio_keys: gpio-keys-pins {
 		pins {
 			pinmux = <PINMUX_GPIO93__FUNC_KPCOL0>;
@@ -1603,6 +1658,54 @@ pmic@34 {
 			pinmux = <PINMUX_GPIO4__FUNC_GPIO4>;
 			input-enable;
 			bias-pull-up;
+		};
+	};
+};
+
+/* CSI0 also supplies the shared MIPI RX bias for the rear CSI2 receiver. */
+&mipi_csi0 {
+	num-lanes = <2>;
+	status = "okay";
+};
+
+&mipi_csi2 {
+	num-lanes = <4>;
+	status = "okay";
+};
+
+&seninf {
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@2 {
+			reg = <2>;
+
+			seninf_rear_in: endpoint {
+				clock-lanes = <2>;
+				data-lanes = <1 3 0 4>;
+				remote-endpoint = <&rear_camera_out>;
+			};
+		};
+
+		port@4 {
+			reg = <4>;
+
+			seninf_rear_out: endpoint {
+				remote-endpoint = <&camsv_rear_in>;
+			};
+		};
+	};
+};
+
+&camsv1 {
+	status = "okay";
+
+	port {
+		camsv_rear_in: endpoint {
+			remote-endpoint = <&seninf_rear_out>;
 		};
 	};
 };
