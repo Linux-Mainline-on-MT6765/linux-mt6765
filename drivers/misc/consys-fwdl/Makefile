@@ -1,0 +1,1 @@
+obj-$(CONFIG_MTK_CONSYS) += consys-fwdl.o
