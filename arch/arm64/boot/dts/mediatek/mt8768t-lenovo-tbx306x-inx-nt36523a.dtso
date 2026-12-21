@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * Device Tree Overlay for Lenovo Tab M10 HD 2nd Gen (tb-x306x)
+ * Panel: Innolux NT36523A (mipi_nt36523a_inx_video_800p)
+ * Touchscreen: Novatek NT36523A (I2C FW address 0x01)
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+&panel {
+	compatible = "lenovo,x306x-inx-nt36523a", "novatek,nt36523a";
+	vddio-supply = <&mt6357_vio18_reg>;
+	reset-gpios = <&pio 45 GPIO_ACTIVE_LOW>;
+	backlight = <&mt6370_backlight>;
+};
+
+&i2c0 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	touchscreen@48 {
+		reg = <0x48>;
+		status = "disabled";
+	};
+
+	touchscreen@1 {
+		compatible = "novatek,nt36523a-ts";
+		reg = <0x01>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&touch_pins>;
+		interrupt-parent = <&pio>;
+		interrupts = <10 IRQ_TYPE_EDGE_RISING>;
+		reset-gpios = <&pio 172 GPIO_ACTIVE_LOW>;
+		iovcc-supply = <&mt6357_vio18_reg>;
+		touchscreen-size-x = <800>;
+		touchscreen-size-y = <1280>;
+	};
+};
