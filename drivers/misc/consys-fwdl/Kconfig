@@ -1,0 +1,4 @@
+config MTK_CONSYS
+    tristate "Mediatek CONSYS driver"
+    help
+      This is a minimal driver for mtk's CONSYS subsystem, that loads required firmware and starts the consys subsystem.

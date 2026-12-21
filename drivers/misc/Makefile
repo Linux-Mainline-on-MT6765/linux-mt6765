@@ -73,6 +73,7 @@ obj-$(CONFIG_MISC_RP1)		+= rp1/
 obj-$(CONFIG_INTEL_SSEI)	+= issei/
 obj-$(CONFIG_TC9564_PCI)	+= tc9564-pci.o
 obj-$(CONFIG_CONSYS_INIT_MT6765)	+= consys-init/
+obj-$(CONFIG_MTK_CONSYS) 		+= consys-fwdl/
 obj-$(CONFIG_MTK_CCCI_MINI)		+= ccci-mini/
 obj-$(CONFIG_MTK_STP)			+= stp/
 obj-$(CONFIG_WIFI_FWDL_MT6765)		+= wifi-fwdl/
