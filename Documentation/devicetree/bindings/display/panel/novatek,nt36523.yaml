@@ -24,6 +24,10 @@ properties:
           - const: novatek,nt36523
       - items:
           - enum:
+              - lenovo,x306x-inx-nt36523a
+          - const: novatek,nt36523a
+      - items:
+          - enum:
               - lenovo,j606f-boe-nt36523w
           - const: novatek,nt36523w
 
@@ -50,6 +54,7 @@ allOf:
         compatible:
           contains:
             enum:
+              - novatek,nt36523a
               - novatek,nt36523w
     then:
       properties:
