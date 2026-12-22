@@ -668,6 +668,7 @@ static int mtk_cpufreq_init(struct cpufreq_policy *policy)
 	policy->driver_data = info;
 	policy->clk = info->cpu_clk;
 	policy->suspend_freq = dev_pm_opp_get_suspend_opp_freq(info->cpu_dev) / 1000;
+	policy->transition_delay_us = 100000;
 
 	if (info->soc_data->couple_floor_khz) {
 		mutex_lock(&mtk_cpufreq_couple_lock);
