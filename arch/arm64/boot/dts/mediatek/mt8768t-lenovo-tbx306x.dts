@@ -1302,13 +1302,16 @@ pmic@34 {
 		vaud28-supply = <&mt6357_vaud28_reg>;
 	};
 
-	fuel-gauge {
-		compatible = "mediatek,mt6357-fuel-gauge";
+	battery {
+		compatible = "mediatek,mt6357-battery";
 		monitored-battery = <&bat_profile>;
 		power-supplies = <&mt6370_charger>;
-		io-channels = <&pmic_adc MT6357_AUXADC_BATADC>;
-		io-channel-names = "voltage";
-		shunt-resistor-micro-ohms = <10000>;
+		io-channels = <&pmic_adc MT6357_AUXADC_BATADC>,
+			      <&pmic_adc MT6357_AUXADC_BAT_TEMP>;
+		io-channel-names = "batadc", "battemp";
+		mediatek,r-fg-mohm = <10>;
+		mediatek,rbat-pull-up-ohms = <16900>;
+		mediatek,rbat-pull-up-mv = <1800>;
 	};
 };
 
