@@ -879,7 +879,12 @@ struct wfwdl {
 	 */
 	bool associated;
 	bool conn_abort;
+	/* Track the whole join and teardown under cmd_mutex. */
+	bool conn_busy;
+	bool disconnecting;
 	bool ch_active;
+	u8 ch_token;
+	u8 ch_channel;
 	bool bss_active;
 	bool sta_active;
 	bool ps_enabled;
@@ -2131,7 +2136,6 @@ static int wfwdl_cmd_ch_privilege(struct wfwdl *w, u8 channel)
 
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.bss_index = WFWD_BSS_INDEX;
-	cmd.token_id = 1;
 	cmd.action = CH_ACTION_REQ;
 	cmd.primary_channel = channel;
 	cmd.rf_sco = CH_SCO_SCN;
@@ -2141,12 +2145,27 @@ static int wfwdl_cmd_ch_privilege(struct wfwdl *w, u8 channel)
 	cmd.dbdc_band = CH_DBDC_BAND_0;
 	cmd.max_interval = AIS_JOIN_CH_REQUEST_INTERVAL;
 
+	mutex_lock(&w->cmd_mutex);
+	if (w->conn_abort) {
+		mutex_unlock(&w->cmd_mutex);
+		return -ECANCELED;
+	}
+	/* A delayed grant must not wake the next join on the same channel. */
+	cmd.token_id = ++w->ch_token;
+	w->ch_channel = channel;
 	reinit_completion(&w->conn.ch_wait);
-	ret = wfwdl_send_cmd(w, CMD_ID_CH_PRIVILEGE, &cmd, sizeof(cmd));
-	if (ret)
-		return -EIO;
-
 	WRITE_ONCE(w->ch_active, true);
+	ret = wfwdl_tx_normal(w, CMD_ID_CH_PRIVILEGE, 1, (const u8 *)&cmd,
+			     sizeof(cmd), NULL);
+	if (ret)
+		WRITE_ONCE(w->ch_active, false);
+	mutex_unlock(&w->cmd_mutex);
+	if (ret) {
+		pr_err("WFWD: ch privilege req chan=%u token=%u failed: %d\n",
+		       channel, cmd.token_id, ret);
+		return ret;
+	}
+
 	pr_crit("WFWD: ch privilege req chan=%u token=%u\n",
 		channel, cmd.token_id);
 	return 0;
@@ -2154,26 +2173,28 @@ static int wfwdl_cmd_ch_privilege(struct wfwdl *w, u8 channel)
 
 static void wfwdl_cmd_ch_privilege_abort(struct wfwdl *w)
 {
-	struct wfwdl_cmd_ch_privilege cmd;
-	u8 chan = READ_ONCE(w->conn.channel);
+	struct wfwdl_cmd_ch_privilege cmd = {};
 
-	if (!READ_ONCE(w->ch_active))
+	mutex_lock(&w->cmd_mutex);
+	if (!w->ch_active) {
+		mutex_unlock(&w->cmd_mutex);
 		return;
+	}
 	WRITE_ONCE(w->ch_active, false);
+	cmd.token_id = w->ch_token;
+	cmd.primary_channel = w->ch_channel;
+	mutex_unlock(&w->cmd_mutex);
 
-	memset(&cmd, 0, sizeof(cmd));
 	cmd.bss_index = WFWD_BSS_INDEX;
-	cmd.token_id = 1;
 	cmd.action = CH_ACTION_ABORT;
-	cmd.primary_channel = chan ? chan : 1;
 	cmd.rf_sco = CH_SCO_SCN;
 	cmd.rf_band = (cmd.primary_channel > HW_CHNL_NUM_MAX_2G4) ?
 		      CH_BAND_5G : CH_BAND_2G4;
 	cmd.req_type = CH_REQ_TYPE_JOIN;
 	cmd.dbdc_band = CH_DBDC_BAND_0;
 	if (!wfwdl_send_cmd(w, CMD_ID_CH_PRIVILEGE, &cmd, sizeof(cmd)))
-		pr_crit("WFWD: ch privilege abort chan=%u\n",
-			cmd.primary_channel);
+		pr_crit("WFWD: ch privilege abort chan=%u token=%u\n",
+			cmd.primary_channel, cmd.token_id);
 }
 
 static int wfwdl_conn_wait_ch(struct wfwdl *w)
@@ -2622,7 +2643,6 @@ static void wfwdl_conn_finish(struct wfwdl *w, u16 status, bool timedout,
 	w->conn.ap_capab = 0;
 	WRITE_ONCE(w->conn.state, 0);
 	WRITE_ONCE(w->associated, success);
-	mutex_unlock(&w->cmd_mutex);
 
 	/* Bring the netdev up before telling cfg80211 the association
 	 * succeeded: wpa_supplicant answers M1 as soon as it sees the connect
@@ -2645,6 +2665,8 @@ static void wfwdl_conn_finish(struct wfwdl *w, u16 status, bool timedout,
 		netif_stop_queue(ndev);
 		netif_carrier_off(ndev);
 	}
+	w->conn_busy = false;
+	mutex_unlock(&w->cmd_mutex);
 	kfree(req_ie);
 	kfree(resp_ie);
 	pr_crit("WFWD: connect %s status=%u timeout=%d reason=%d\n",
@@ -2791,23 +2813,22 @@ static void wfwdl_handle_mgmt_response(struct wfwdl *w, const u8 *frame,
 
 static void wfwdl_trigger_disconnect(struct wfwdl *w, u16 reason, bool locally)
 {
-	if (READ_ONCE(w->removing))
-		return;
-
 	mutex_lock(&w->cmd_mutex);
-	if (!READ_ONCE(w->associated) && !READ_ONCE(w->conn.state)) {
+	if (READ_ONCE(w->removing) || w->disconnecting ||
+	    (!w->associated && !w->conn_busy && !READ_ONCE(w->sta_active) &&
+	     !READ_ONCE(w->bss_active) && !w->ch_active)) {
 		mutex_unlock(&w->cmd_mutex);
 		return;
 	}
+	w->disconnecting = true;
 	w->disconnect_reason = reason;
 	w->disconnect_locally = locally;
 	WRITE_ONCE(w->conn_abort, true);
-	mutex_unlock(&w->cmd_mutex);
-
 	complete(&w->conn.wait);
 	complete(&w->conn.ch_wait);
 	complete(&w->conn.probe_wait);
 	schedule_work(&w->disconn_work);
+	mutex_unlock(&w->cmd_mutex);
 }
 
 static void wfwdl_conn_work(struct work_struct *work)
@@ -2875,8 +2896,14 @@ static void wfwdl_conn_work(struct work_struct *work)
 		{
 			long probe_ret;
 
+			mutex_lock(&w->cmd_mutex);
+			if (w->conn_abort) {
+				mutex_unlock(&w->cmd_mutex);
+				goto fail;
+			}
 			reinit_completion(&w->conn.probe_wait);
 			WRITE_ONCE(w->conn.probe_pending, true);
+			mutex_unlock(&w->cmd_mutex);
 			len = wfwdl_build_probe_req(frame, bssid, w->mac_addr,
 						    ssid, ssid_len, channel);
 			if (wfwdl_tx_data_frame(w, frame, len, true, false, NULL))
@@ -2897,8 +2924,12 @@ static void wfwdl_conn_work(struct work_struct *work)
 	}
 
 	/* Authentication transaction 1 -> response 2. */
-	reinit_completion(&w->conn.wait);
 	mutex_lock(&w->cmd_mutex);
+	if (w->conn_abort) {
+		mutex_unlock(&w->cmd_mutex);
+		goto fail;
+	}
+	reinit_completion(&w->conn.wait);
 	w->conn.resp_status = 0;
 	WRITE_ONCE(w->conn.state, 1);
 	mutex_unlock(&w->cmd_mutex);
@@ -2926,8 +2957,12 @@ static void wfwdl_conn_work(struct work_struct *work)
 		goto fail;
 
 	/* Association request -> response. */
-	reinit_completion(&w->conn.wait);
 	mutex_lock(&w->cmd_mutex);
+	if (w->conn_abort) {
+		mutex_unlock(&w->cmd_mutex);
+		goto fail;
+	}
+	reinit_completion(&w->conn.wait);
 	w->conn.resp_status = 0;
 	WRITE_ONCE(w->conn.state, 3);
 	mutex_unlock(&w->cmd_mutex);
@@ -2987,12 +3022,8 @@ static void wfwdl_disconn_work(struct work_struct *work)
 	u16 reason;
 	bool was_up, was_active, locally, had_pw, had_grp, sta_up, bss_up;
 
-	/* Wake any sleeping connect wait immediately so down/disconnect does not block. */
-	WRITE_ONCE(w->conn_abort, true);
-	complete(&w->conn.wait);
-	complete(&w->conn.ch_wait);
-	complete(&w->conn.probe_wait);
-	cancel_work_sync(&w->conn.work);
+	/* Even an aborted join must report its result to cfg80211. */
+	flush_work(&w->conn.work);
 
 	mutex_lock(&w->key_mutex);
 	mutex_lock(&w->cmd_mutex);
@@ -3019,7 +3050,7 @@ static void wfwdl_disconn_work(struct work_struct *work)
 	mutex_unlock(&w->cmd_mutex);
 	if (!w->ndev) {
 		mutex_unlock(&w->key_mutex);
-		return;
+		goto out;
 	}
 
 	if (was_active) {
@@ -3048,13 +3079,17 @@ static void wfwdl_disconn_work(struct work_struct *work)
 		wfwdl_cmd_ch_privilege_abort(w);
 	}
 	mutex_unlock(&w->key_mutex);
-	if (!was_up)
-		return;
-
-	netif_stop_queue(w->ndev);
-	netif_carrier_off(w->ndev);
-	cfg80211_disconnected(w->ndev, reason, NULL, 0, locally, GFP_KERNEL);
-	pr_crit("WFWD: disconnected reason=%u local=%d\n", reason, locally);
+	if (was_up) {
+		netif_stop_queue(w->ndev);
+		netif_carrier_off(w->ndev);
+		cfg80211_disconnected(w->ndev, reason, NULL, 0, locally,
+				      GFP_KERNEL);
+		pr_crit("WFWD: disconnected reason=%u local=%d\n", reason, locally);
+	}
+out:
+	mutex_lock(&w->cmd_mutex);
+	w->disconnecting = false;
+	mutex_unlock(&w->cmd_mutex);
 }
 
 static void wfwdl_scan_finish(struct wfwdl *w)
@@ -4229,10 +4264,7 @@ static void wfwdl_handle_event(struct wfwdl *w, const u8 *buf)
 {
 	static u32 dbg_cnt, dbg_txdone;
 	u8 conn_state = READ_ONCE(w->conn.state);
-	u8 eid = buf[20];
-	u8 seq = buf[21];
-	u8 body_seq = buf[28];	/* EVENT_SCAN_DONE.ucSeqNum */
-	u8 status;
+	u8 eid, seq, body_seq, status;
 	u8 scan_seq = READ_ONCE(w->scan_seq);
 	u16 rx_len = buf[0] | (buf[1] << 8);
 	u16 pt = buf[2] | (buf[3] << 8);
@@ -4280,7 +4312,13 @@ static void wfwdl_handle_event(struct wfwdl *w, const u8 *buf)
 	 * interesting ones here instead of dropping them as "ignore event".
 	 * EVENT_CH_PRIVILEGE starts at buf[28]: bss, token, status, channel...
 	 */
-	/* Accept NIC capability MAC when valid; drop periodic sleepy notices. */
+	if (rx_len < 28)
+		return;
+	eid = buf[20];
+	seq = buf[21];
+	body_seq = rx_len > 28 ? buf[28] : 0;
+
+	/* Accept NIC capability MAC when valid. */
 	if (eid == EVENT_ID_NIC_CAPABILITY) {
 		if (!w->fw_mac_valid && rx_len >= 42 &&
 		    is_valid_ether_addr(buf + 36)) {
@@ -4290,17 +4328,23 @@ static void wfwdl_handle_event(struct wfwdl *w, const u8 *buf)
 		}
 		return;
 	}
-	if (eid == EVENT_ID_SLEEPY_INFO)
+	if (eid == EVENT_ID_SLEEPY_INFO) {
+		if (rx_len > 28)
+			pr_debug_ratelimited("WFWD: SLEEPY_INFO state=%u\n", buf[28]);
 		return;
+	}
 	if (eid == EVENT_ID_CH_PRIVILEGE && rx_len >= 44) {
 		pr_crit("WFWD: EVENT_CH_PRIV status=%u chan=%u token=%u grant_ms=%u\n",
 			buf[30], buf[31], buf[29],
 			buf[40] | (buf[41] << 8) | (buf[42] << 16) |
 			((u32)buf[43] << 24));
-		if (buf[30] == 0) { /* EVENT_CH_STATUS_GRANT */
+		mutex_lock(&w->cmd_mutex);
+		if (w->ch_active && buf[28] == WFWD_BSS_INDEX &&
+		    buf[29] == w->ch_token && buf[31] == w->ch_channel &&
+		    buf[30] == 0) /* EVENT_CH_STATUS_GRANT */
 			complete(&w->conn.ch_wait);
-			return;
-		}
+		mutex_unlock(&w->cmd_mutex);
+		return;
 	}
 	if (eid == EVENT_ID_TX_DONE && rx_len >= 56) {
 		/* struct EVENT_TX_DONE body starts at buf[28].  Decode the
@@ -5119,12 +5163,22 @@ static int wfwdl_connect(struct wiphy *wiphy, struct net_device *dev,
 	struct wfwdl *w = priv->w;
 	u32 ie_len;
 
+	lockdep_assert_wiphy(wiphy);
+
 	(void)dev;
-	if (!w->fw_ready || w->removing)
+	if (!w->fw_ready || READ_ONCE(w->removing))
 		return -EAGAIN;
 	if (sme->auth_type != NL80211_AUTHTYPE_OPEN_SYSTEM &&
 	    sme->auth_type != NL80211_AUTHTYPE_AUTOMATIC)
 		return -EOPNOTSUPP;
+
+	/* Don't tear down a join that has not reached auth/assoc yet. */
+	mutex_lock(&w->cmd_mutex);
+	if (w->conn_busy) {
+		mutex_unlock(&w->cmd_mutex);
+		return -EBUSY;
+	}
+	mutex_unlock(&w->cmd_mutex);
 
 	/*
 	 * Remove any active firmware association/keys/BSS before connecting to a
@@ -5133,14 +5187,17 @@ static int wfwdl_connect(struct wiphy *wiphy, struct net_device *dev,
 	 * old keys/BSS are still active.
 	 */
 	if (READ_ONCE(w->associated) || READ_ONCE(w->sta_active) ||
-	    READ_ONCE(w->bss_active) || READ_ONCE(w->ch_active)) {
+	    READ_ONCE(w->bss_active) || READ_ONCE(w->ch_active))
 		wfwdl_trigger_disconnect(w, WLAN_REASON_DEAUTH_LEAVING, true);
-		flush_work(&w->disconn_work);
-	}
+	flush_work(&w->disconn_work);
 
 	ie_len = min_t(size_t, sme->ie_len, 512);
 	mutex_lock(&w->cmd_mutex);
-	if (READ_ONCE(w->conn.state) != 0) {
+	if (READ_ONCE(w->removing)) {
+		mutex_unlock(&w->cmd_mutex);
+		return -EAGAIN;
+	}
+	if (w->conn_busy || w->disconnecting) {
 		mutex_unlock(&w->cmd_mutex);
 		return -EBUSY;
 	}
@@ -5225,12 +5282,12 @@ static int wfwdl_connect(struct wiphy *wiphy, struct net_device *dev,
 	WRITE_ONCE(w->associated, false);
 	WRITE_ONCE(w->bss_absent, false);
 	WRITE_ONCE(w->conn.state, 0);
-	mutex_unlock(&w->cmd_mutex);
-
+	w->conn_busy = true;
 	schedule_work(&w->conn.work);
 	pr_crit("WFWD: connect queued ssid=%.*s bssid=%pM chan=%u auth=%u ie=%u\n",
 		w->conn.ssid_len, w->conn.ssid, w->conn.bssid,
 		w->conn.channel, w->auth_mode, ie_len);
+	mutex_unlock(&w->cmd_mutex);
 	return 0;
 }
 
@@ -5764,8 +5821,15 @@ static void wfwdl_cfg80211_exit(struct wfwdl *w)
 	if (!w->wiphy)
 		return;
 
+	mutex_lock(&w->cmd_mutex);
+	WRITE_ONCE(w->removing, true);
+	WRITE_ONCE(w->conn_abort, true);
+	complete(&w->conn.wait);
+	complete(&w->conn.ch_wait);
+	complete(&w->conn.probe_wait);
+	mutex_unlock(&w->cmd_mutex);
+
 	mutex_lock(&w->scan_mutex);
-	w->removing = true;
 	req = w->scan_request;
 #if 0 /* fullmac driver: softmac disabled */
 	if (!softmac)
@@ -5776,7 +5840,6 @@ static void wfwdl_cfg80211_exit(struct wfwdl *w)
 	w->scan_seq = 0;
 	mutex_unlock(&w->scan_mutex);
 	complete(&w->scan_wait);
-	complete(&w->conn.wait);
 	cancel_work_sync(&w->scan_work);
 	cancel_work_sync(&w->conn.work);
 	cancel_work_sync(&w->disconn_work);
