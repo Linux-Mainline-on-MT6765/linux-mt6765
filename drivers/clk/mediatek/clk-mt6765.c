@@ -796,9 +796,19 @@ static const struct mtk_pll_data plls[] = {
  */
 static bool mt6765_pll_handoff_done;
 
+/*
+ * NOTE: The below check for both Lenovo devices should be tested on the other MT6765
+ * devices. I didn't test it yet but just in case, i'll refrain from making it mandatory
+ * for everyone and only keep it for X606 and X306. This could break some things too
+ * which is the reason it is done this way by the other maintainer who implemented
+ * it in the first place.
+ */
+
 static void mt6765_apmixed_pll_handoff(void __iomem *base)
 {
-	if (!of_machine_is_compatible("lenovo,tab-m10-fhd-plus") || mt6765_pll_handoff_done)
+	if ((!of_machine_is_compatible("lenovo,tab-m10-fhd-plus") &&
+	     !of_machine_is_compatible("lenovo,tbx306x")) ||
+	    mt6765_pll_handoff_done)
 		return;
 	mt6765_pll_handoff_done = true;
 
