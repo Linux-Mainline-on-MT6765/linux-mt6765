@@ -284,29 +284,6 @@
 		};
 	};
 
-	/* Test topology: loopback host + hub with a Wi-Fi WMT client. */
-	stp_loopback: stp {
-		compatible = "stp-host,loopback";
-	};
-
-	stp_hub {
-		compatible = "stp-hub";
-		stp-host = <&stp_loopback>;
-		#address-cells = <1>;
-		#size-cells = <0>;
-
-		wifi_wmt@4 {
-			reg = <4>;
-			compatible = "stp-client,wifi";
-			consys = <&tb_consys>;
-		};
-
-		raw@9 {
-			reg = <9>;
-			compatible = "stp-client,raw";
-		};
-	};
-
 	stp_hub_bt {
 		compatible = "stp-hub";
 		stp-host = <&btif_stp>;
@@ -324,9 +301,10 @@
 			compatible = "stp-client,raw";
 		};
 
-		raw_wmt@4 {
+		wifi_wmt@4 {
 			reg = <4>;
-			compatible = "stp-client,raw";
+			compatible = "stp-client,wifi";
+			consys = <&tb_consys>;
 		};
 	};
 
@@ -920,31 +898,6 @@
 	};
 };
 
-&{/soc} {
-	dvfsrc: system-controller@10012000 {
-		status = "disabled";
-			compatible = "mediatek,mt6765-dvfsrc";
-			reg = <0 0x10012000 0 0x1000>;
-			clocks = <&topckgen CLK_TOP_SPM_SEL>;
-
-			regulators {
-				compatible = "mediatek,mt6765-dvfsrc-regulator";
-
-				dvfsrc_vcore: dvfsrc-vcore {
-					regulator-name = "dvfsrc-vcore";
-					regulator-min-microvolt = <650000>;
-					regulator-max-microvolt = <800000>;
-					regulator-always-on;
-				};
-			};
-
-			dram {
-				compatible = "mediatek,mt6765-dvfsrc-dram";
-				operating-points-v2 = <&dram_opp>;
-			};
-		};
-};
-
 &{/cpus} {
 		idle-states {
 			entry-method = "psci";
@@ -1195,7 +1148,7 @@
 	memory-region = <&consys_mem>;
 	vcn18-supply = <&mt6357_vcn18_reg>;
 	vcn28-supply = <&mt6357_vcn28_reg>;
-	vcn33-wifi-supply = <&mt6357_vcn33_wifi_reg>;
+	vcn33_wifi-supply = <&mt6357_vcn33_wifi_reg>;
 	vcn33_bt-supply = <&mt6357_vcn33_bt_reg>;
 };
 
@@ -1505,6 +1458,16 @@
 	pinctrl-1 = <&mmc0_pins_uhs>;
 	bus-width = <8>;
 	/* HS400/HS200/DDR52 are unstable here; use legacy MMC at 26 MHz. */
+	//cap-mmc-highspeed;
+	//mmc-hs200-1_8v;
+	//mmc-hs400-1_8v;
+	//mmc-ddr-1_8v;
+
+
+	//cap-mmc-highspeed;
+	//mmc-ddr-1_8v;
+	cap-mmc-hw-reset;
+
 	no-sdio;
 	no-sd;
 	max-frequency = <26000000>;
@@ -1787,7 +1750,6 @@
 	};
 
 	mmc0_pins_default: mmc0-pins-default {
-		/* LK sets all MSDC0 pins to mode 1; mode 2 permutes the DAT lines. */
 		pins_cmd_dat {
 			pinmux = <PINMUX_GPIO123__FUNC_MSDC0_DAT0>,
 				 <PINMUX_GPIO128__FUNC_MSDC0_DAT1>,
@@ -1812,13 +1774,7 @@
 		pins_rst {
 			pinmux = <PINMUX_GPIO133__FUNC_AUX1_MSDC0_RSTB>;
 			drive-strength = <3>;
-			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
-		};
-
-		pins_ds {
-			pinmux = <PINMUX_GPIO131__FUNC_AUX1_MSDC0_DSL>;
-			drive-strength = <3>;
-			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_01>;
 		};
 	};
 
@@ -1853,7 +1809,7 @@
 		pins_rst {
 			pinmux = <PINMUX_GPIO133__FUNC_AUX1_MSDC0_RSTB>;
 			drive-strength = <3>;
-			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_01>;
 		};
 	};
 
@@ -2002,6 +1958,30 @@
 };
 
 &tb_gpu {
-	/*gpu-supply = <&dvfsrc_vcore>;*/
+	gpu-supply = <&dvfsrc_vcore>;
 	status = "okay";
+};
+
+&{/soc} {
+	dvfsrc: system-controller@10012000 {
+		compatible = "mediatek,mt6765-dvfsrc";
+		reg = <0 0x10012000 0 0x1000>;
+		clocks = <&topckgen CLK_TOP_SPM_SEL>;
+
+		regulators {
+			compatible = "mediatek,mt6765-dvfsrc-regulator";
+
+			dvfsrc_vcore: dvfsrc-vcore {
+				regulator-name = "dvfsrc-vcore";
+				regulator-min-microvolt = <650000>;
+				regulator-max-microvolt = <800000>;
+				regulator-always-on;
+			};
+			//dram {
+			//	compatible = "mediatek,mt6765-dvfsrc-dram";
+			//	operating-points-v2 = <&dram_opp>;
+			//};
+		};
+
+	};
 };
