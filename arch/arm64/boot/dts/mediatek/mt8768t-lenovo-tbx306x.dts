@@ -1287,6 +1287,21 @@ pmic@34 {
 	status = "disabled";
 };
 
+&keypad {
+	interrupt-parent = <&cirq>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&keypad_pins>;
+	wakeup-source;
+	debounce-delay-ms = <32>;
+	keypad,num-rows = <1>;
+	keypad,num-columns = <2>;
+	linux,keymap = <
+		MATRIX_KEY(0, 0, KEY_VOLUMEUP)
+		MATRIX_KEY(0, 1, KEY_VOLUMEDOWN)
+	>;
+	status = "okay";
+};
+
 &mt6357_pmic {
 	status = "okay";
 	interrupt-controller;
@@ -1367,9 +1382,14 @@ pmic@34 {
 		};
 	};
 
-	gpio_keys: gpio-keys-pins {
-		pins {
-			pinmux = <PINMUX_GPIO93__FUNC_KPCOL0>;
+	keypad_pins: keypad-pins {
+		pins-row {
+			pinmux = <PINMUX_GPIO92__FUNC_KPROW0>;
+		};
+
+		pins-col {
+			pinmux = <PINMUX_GPIO93__FUNC_KPCOL0>,
+				 <PINMUX_GPIO94__FUNC_KPCOL1>;
 			bias-pull-up;
 			input-enable;
 		};
