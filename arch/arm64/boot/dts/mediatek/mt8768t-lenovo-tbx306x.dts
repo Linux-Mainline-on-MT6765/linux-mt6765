@@ -30,11 +30,10 @@ aliases {
 };
 
 chosen {
-	bootargs = "maxcpus=8 earlycon=mtk8250,0x11002000 console=ttyS0,921600n1 console=tty0 console=ttyGS0 clk_ignore_unused regulator_ignore_unused pd_ignore_unused loglevel=8 fw_devlink=permissive";
+	bootargs = "console=tty0 quiet";
 	#address-cells = <2>;
 	#size-cells = <2>;
 	ranges;
-	stdout-path = "serial0:921600n8";
 	framebuffer0: framebuffer@7ee50000 {
 		compatible = "simple-framebuffer";
 		memory-region = <&framebuffer>;
