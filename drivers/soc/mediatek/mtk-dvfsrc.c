@@ -260,9 +260,9 @@ static int dvfsrc_wait_for_opp_level_v1(struct mtk_dvfsrc *dvfsrc, u32 level)
 					curr->vcore_opp >= target->vcore_opp,
 					STARTUP_TIME_US, dvfsrc_poll_us(dvfsrc));
 	if (ret < 0) {
-		dev_warn(dvfsrc->dev,
-			 "timeout! target OPP: %u, dram: %d, vcore: %d\n", level,
-			 curr->dram_opp, curr->vcore_opp);
+		dev_warn_ratelimited(dvfsrc->dev,
+				     "timeout! target OPP: %u, dram: %d, vcore: %d\n",
+				     level, curr->dram_opp, curr->vcore_opp);
 		return ret;
 	}
 
@@ -651,11 +651,11 @@ int mtk_dvfsrc_send_request(const struct device *dev, u32 cmd, u64 data)
 				     cmd, data, waited_us);
 
 	if (ret < 0) {
-		dev_warn(dvfsrc->dev,
-			 "%d: wait timeout, data: %llu, last: %d -> %d\n",
-			 cmd, data,
-			 dvfsrc->dvd->get_current_level(dvfsrc),
-			 dvfsrc->dvd->get_target_level(dvfsrc));
+		dev_warn_ratelimited(dvfsrc->dev,
+				     "%d: wait timeout, data: %llu, last: %d -> %d\n",
+				     cmd, data,
+				     dvfsrc->dvd->get_current_level(dvfsrc),
+				     dvfsrc->dvd->get_target_level(dvfsrc));
 		return ret;
 	}
 
