@@ -33,6 +33,8 @@ struct panel_info {
 	struct gpio_desc *reset_gpio;
 	struct backlight_device *backlight;
 	struct regulator *vddio;
+	struct regulator *avdd;
+	struct regulator *avee;
 };
 
 struct panel_desc {
@@ -1301,16 +1303,41 @@ static int nt36523_prepare(struct drm_panel *panel)
 		return ret;
 	}
 
+	if (pinfo->avdd) {
+		ret = regulator_enable(pinfo->avdd);
+		if (ret) {
+			dev_err(panel->dev, "failed to enable avdd regulator: %d\n", ret);
+			goto err_disable_vddio;
+		}
+	}
+
+	if (pinfo->avee) {
+		ret = regulator_enable(pinfo->avee);
+		if (ret) {
+			dev_err(panel->dev, "failed to enable avee regulator: %d\n", ret);
+			goto err_disable_avdd;
+		}
+	}
+
 	nt36523_reset(pinfo);
 
 	ret = pinfo->desc->init_sequence(pinfo);
 	if (ret < 0) {
-		regulator_disable(pinfo->vddio);
 		dev_err(panel->dev, "failed to initialize panel: %d\n", ret);
-		return ret;
+		goto err_disable_avee;
 	}
 
 	return 0;
+
+err_disable_avee:
+	if (pinfo->avee)
+		regulator_disable(pinfo->avee);
+err_disable_avdd:
+	if (pinfo->avdd)
+		regulator_disable(pinfo->avdd);
+err_disable_vddio:
+	regulator_disable(pinfo->vddio);
+	return ret;
 }
 
 static int nt36523_disable(struct drm_panel *panel)
@@ -1340,6 +1367,10 @@ static int nt36523_unprepare(struct drm_panel *panel)
 	struct panel_info *pinfo = to_panel_info(panel);
 
 	gpiod_set_value_cansleep(pinfo->reset_gpio, 1);
+	if (pinfo->avee)
+		regulator_disable(pinfo->avee);
+	if (pinfo->avdd)
+		regulator_disable(pinfo->avdd);
 	regulator_disable(pinfo->vddio);
 
 	return 0;
@@ -1470,6 +1501,22 @@ static int nt36523_probe(struct mipi_dsi_device *dsi)
 	pinfo->vddio = devm_regulator_get(dev, "vddio");
 	if (IS_ERR(pinfo->vddio))
 		return dev_err_probe(dev, PTR_ERR(pinfo->vddio), "failed to get vddio regulator\n");
+
+	pinfo->avdd = devm_regulator_get_optional(dev, "avdd");
+	if (IS_ERR(pinfo->avdd)) {
+		if (PTR_ERR(pinfo->avdd) != -ENODEV)
+			return dev_err_probe(dev, PTR_ERR(pinfo->avdd),
+					     "failed to get avdd regulator\n");
+		pinfo->avdd = NULL;
+	}
+
+	pinfo->avee = devm_regulator_get_optional(dev, "avee");
+	if (IS_ERR(pinfo->avee)) {
+		if (PTR_ERR(pinfo->avee) != -ENODEV)
+			return dev_err_probe(dev, PTR_ERR(pinfo->avee),
+					     "failed to get avee regulator\n");
+		pinfo->avee = NULL;
+	}
 
 	pinfo->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(pinfo->reset_gpio))
