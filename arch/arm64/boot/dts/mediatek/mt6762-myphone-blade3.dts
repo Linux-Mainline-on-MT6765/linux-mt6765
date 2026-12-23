@@ -821,7 +821,7 @@
 };
 
 &iommu {
-	status = "disabled";
+	status = "okay";
 };
 
 
