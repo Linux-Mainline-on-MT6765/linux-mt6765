@@ -6234,6 +6234,97 @@ static void wfwdl_remove(struct platform_device *pdev)
 	pr_crit("WFWD: remove\n");
 }
 
+static int wfwdl_suspend(struct device *dev)
+{
+	struct wfwdl *w = dev_get_drvdata(dev);
+	u32 val;
+	int i;
+
+	if (!w)
+		return 0;
+
+	WRITE_ONCE(w->fw_ready, false);
+	cancel_delayed_work_sync(&w->poll_work);
+	if (w->irq >= 0)
+		disable_irq(w->irq);
+
+	/* Mask interrupts and stop TX/RX DMA before CONN domain powers off. */
+	wr(w, WPDMA_INT_MSK, 0);
+	val = rd(w, WPDMA_GLO_CFG) & ~(BIT(0) | BIT(2));
+	wr(w, WPDMA_GLO_CFG, val);
+
+	for (i = 0; i < 100; i++) {
+		val = rd(w, WPDMA_GLO_CFG);
+		if (!(val & BIT(1)) && !(val & BIT(3)))
+			break;
+		udelay(1000);
+	}
+	if (i == 100)
+		pr_crit("WFWD: suspend PDMA still busy (glo=0x%x)\n", val);
+
+	pr_crit("WFWD: suspend complete\n");
+	return 0;
+}
+
+static int wfwdl_resume(struct device *dev)
+{
+	struct wfwdl *w = dev_get_drvdata(dev);
+	int i, ret;
+
+	if (!w)
+		return 0;
+
+	if (wait_consys_ready(w)) {
+		pr_crit("WFWD: resume CONSYS not ready (init=%d mcu+0x600=0x%x)\n",
+			consys_init_ready,
+			readl(w->consys_mcu + CONSYS_MCU_READY_OFF));
+		return -EAGAIN;
+	}
+
+	/* consys-init just cold-started the MCU; re-init PDMA and reload FW. */
+	ret = wfwdl_pdma_setup(w);
+	if (ret) {
+		pr_crit("WFWD: resume pdma_setup failed %d\n", ret);
+		return ret;
+	}
+
+	ret = wfwdl_download(w);
+	if (ret) {
+		pr_crit("WFWD: resume fw download failed %d\n", ret);
+		return ret;
+	}
+
+	for (i = 0; i < 500; i++) {
+		if ((rd(w, CONNAC_SW_SYNC0) & WIFI_READY_MASK) ==
+		    WIFI_READY_MASK) {
+			ret = wfwdl_send_basic_config(w);
+			if (ret) {
+				pr_crit("WFWD: resume basic config failed %d\n",
+					ret);
+				return ret;
+			}
+			wfwdl_cmd_power_save_mode(w, WFWD_PSP_CAM);
+			wfwdl_drain_rx(w);
+			WRITE_ONCE(w->fw_ready, true);
+
+			if (w->irq >= 0)
+				enable_irq(w->irq);
+			schedule_delayed_work(&w->poll_work,
+					      msecs_to_jiffies(10));
+			pr_crit("WFWD: resume complete sync0=0x%x\n",
+				rd(w, CONNAC_SW_SYNC0));
+			return 0;
+		}
+		msleep(10);
+	}
+
+	pr_crit("WFWD: resume ready timeout sync0=0x%x\n",
+		rd(w, CONNAC_SW_SYNC0));
+	return -ETIMEDOUT;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(wfwdl_pm_ops, wfwdl_suspend, wfwdl_resume);
+
 static const struct of_device_id wfwdl_of_ids[] = {
 	{ .compatible = "mediatek,wifi" },
 	{ }
@@ -6246,6 +6337,7 @@ static struct platform_driver wfwdl_driver = {
 	.driver = {
 		.name = "wifi-fwdl-fullmac-mt6765",
 		.of_match_table = wfwdl_of_ids,
+		.pm = pm_sleep_ptr(&wfwdl_pm_ops),
 	},
 };
 

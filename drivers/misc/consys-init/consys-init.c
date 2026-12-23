@@ -255,20 +255,25 @@ static int consys_enable_regulator(struct consys_init *c,
 				   struct regulator **out,
 				   const char *name, int uV)
 {
-	struct regulator *reg;
+	struct regulator *reg = *out;
 	int ret;
 
-	reg = devm_regulator_get_optional(c->dev, name);
-	if (IS_ERR(reg)) {
-		long err = PTR_ERR(reg);
+	if (!reg) {
+		reg = devm_regulator_get_optional(c->dev, name);
+		if (IS_ERR(reg)) {
+			long err = PTR_ERR(reg);
 
-		if (err == -ENODEV) {
-			dev_warn(c->dev, "optional regulator %s absent\n", name);
-			*out = NULL;
-			return 0;
+			if (err == -ENODEV) {
+				dev_warn(c->dev, "optional regulator %s absent\n",
+					 name);
+				*out = NULL;
+				return 0;
+			}
+			dev_err(c->dev, "cannot get regulator %s: %ld\n",
+				name, err);
+			return err;
 		}
-		dev_err(c->dev, "cannot get regulator %s: %ld\n", name, err);
-		return err;
+		*out = reg;
 	}
 
 	ret = regulator_set_voltage(reg, uV, uV);
@@ -281,7 +286,6 @@ static int consys_enable_regulator(struct consys_init *c,
 		return ret;
 	}
 
-	*out = reg;
 	return 0;
 }
 
@@ -511,29 +515,128 @@ static int consys_wait_ready(struct consys_init *c)
 
 static int consys_select_gps_lna_init(struct consys_init *c)
 {
-	c->pctl = devm_pinctrl_get(c->dev);
-	if (IS_ERR(c->pctl)) {
-		dev_warn(c->dev, "no pinctrl handle: %ld\n", PTR_ERR(c->pctl));
-		c->pctl = NULL;
-		return 0;
-	}
+	if (!c->pctl) {
+		c->pctl = devm_pinctrl_get(c->dev);
+		if (IS_ERR(c->pctl)) {
+			dev_warn(c->dev, "no pinctrl handle: %ld\n",
+				 PTR_ERR(c->pctl));
+			c->pctl = NULL;
+			return 0;
+		}
 
-	c->gps_lna_init = pinctrl_lookup_state(c->pctl, "gps_lna_state_init");
-	if (IS_ERR(c->gps_lna_init)) {
-		dev_warn(c->dev, "gps_lna_state_init not found: %ld\n",
-			 PTR_ERR(c->gps_lna_init));
-		c->gps_lna_init = NULL;
-		return 0;
+		c->gps_lna_init = pinctrl_lookup_state(c->pctl,
+						       "gps_lna_state_init");
+		if (IS_ERR(c->gps_lna_init)) {
+			dev_warn(c->dev, "gps_lna_state_init not found: %ld\n",
+				 PTR_ERR(c->gps_lna_init));
+			c->gps_lna_init = NULL;
+			return 0;
+		}
 	}
 
 	pinctrl_select_state(c->pctl, c->gps_lna_init);
 	return 0;
 }
 
+static void consys_hw_power_off(struct consys_init *c)
+{
+	consys_init_ready = false;
+
+	/* The downstream kernel selects gps_lna_state_init again on power-off. */
+	if (c->pctl && c->gps_lna_init)
+		pinctrl_select_state(c->pctl, c->gps_lna_init);
+
+	consys_set_reset(c, true);
+	consys_set_bus_clock(c, false);
+
+	clk_bulk_disable_unprepare(ARRAY_SIZE(c->clks), c->clks);
+	if (c->vcn28)
+		regulator_disable(c->vcn28);
+	if (c->vcn33_bt)
+		regulator_disable(c->vcn33_bt);
+	if (c->vcn18)
+		regulator_disable(c->vcn18);
+}
+
+static int consys_hw_power_on(struct consys_init *c)
+{
+	bool ext_ldo;
+	int ret;
+
+	ret = consys_enable_regulator(c, &c->vcn18, "vcn18", 1800000);
+	if (ret)
+		return ret;
+
+	ext_ldo = of_property_read_bool(c->dev->of_node, "mediatek,ext-ldo");
+	if (!ext_ldo) {
+		ret = consys_enable_regulator(c, &c->vcn33_bt, "vcn33_bt",
+					      3300000);
+		if (ret)
+			goto err_disable_vcn18;
+	}
+
+	consys_clear_emi(c);
+	consys_program_emi_remap(c);
+	consys_set_if_pinmux(c);
+
+	ret = consys_enable_regulator(c, &c->vcn28, "vcn28", 2800000);
+	if (ret)
+		goto err_disable_vcn33;
+
+	consys_set_reset(c, true);
+
+	ret = clk_bulk_prepare_enable(ARRAY_SIZE(c->clks), c->clks);
+	if (ret) {
+		dev_err(c->dev, "cannot enable clocks: %d\n", ret);
+		goto err_disable_vcn28;
+	}
+
+	/* Downstream kernel clears conn_clk_dis bit 4 on SPM TOP1_PWR_CTRL. */
+	consys_set_bus_clock(c, true);
+
+	ret = consys_wait_ip_version(c);
+	if (ret)
+		goto err_disable_clk;
+
+	c->rom_patch_loaded = false;
+	ret = consys_load_rom_patch(c);
+	if (ret)
+		goto err_disable_clk;
+
+	consys_program_rom_bits(c);
+
+	consys_set_reset(c, false);
+	ret = consys_wait_ready(c);
+	if (ret)
+		goto err_disable_clk;
+
+	consys_select_gps_lna_init(c);
+
+	dev_info(c->dev, "CONSYS hardware startup complete (%s)\n",
+		 c->rom_patch_loaded ? "ROM patch loaded" :
+				       "no ROM patch loaded");
+	consys_init_ready = true;
+	return 0;
+
+err_disable_clk:
+	consys_set_reset(c, true);
+	consys_set_bus_clock(c, false);
+	clk_bulk_disable_unprepare(ARRAY_SIZE(c->clks), c->clks);
+err_disable_vcn28:
+	if (c->vcn28)
+		regulator_disable(c->vcn28);
+err_disable_vcn33:
+	if (c->vcn33_bt)
+		regulator_disable(c->vcn33_bt);
+err_disable_vcn18:
+	if (c->vcn18)
+		regulator_disable(c->vcn18);
+	return ret;
+}
+
 static int consys_probe(struct platform_device *pdev)
 {
 	struct consys_init *c;
-	bool ext_ldo;
 	int ret;
 	void __iomem *base;
 
@@ -607,74 +710,12 @@ static int consys_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	ret = consys_enable_regulator(c, &c->vcn18, "vcn18", 1800000);
+	ret = consys_hw_power_on(c);
 	if (ret)
 		return ret;
 
-	ext_ldo = of_property_read_bool(pdev->dev.of_node, "mediatek,ext-ldo");
-	if (!ext_ldo) {
-		ret = consys_enable_regulator(c, &c->vcn33_bt, "vcn33_bt",
-					      3300000);
-		if (ret)
-			goto err_disable_vcn18;
-	}
-
-	consys_clear_emi(c);
-	consys_program_emi_remap(c);
-	consys_set_if_pinmux(c);
-
-	ret = consys_enable_regulator(c, &c->vcn28, "vcn28", 2800000);
-	if (ret)
-		goto err_disable_vcn33;
-
-	consys_set_reset(c, true);
-
-	ret = clk_bulk_prepare_enable(ARRAY_SIZE(c->clks), c->clks);
-	if (ret) {
-		dev_err(c->dev, "cannot enable clocks: %d\n", ret);
-		goto err_disable_vcn33;
-	}
-
-	/* [CODE] Vendor mt6765: clear conn_clk_dis bit4 @ SPM TOP1_PWR_CTRL. */
-	consys_set_bus_clock(c, true);
-
-	ret = consys_wait_ip_version(c);
-	if (ret)
-		goto err_disable_clk;
-
-	ret = consys_load_rom_patch(c);
-	if (ret)
-		goto err_disable_clk;
-
-	consys_program_rom_bits(c);
-
-	consys_set_reset(c, false);
-	ret = consys_wait_ready(c);
-	if (ret)
-		goto err_disable_clk;
-
-	consys_select_gps_lna_init(c);
-
-	dev_info(c->dev, "CONSYS hardware startup complete (%s)\n",
-		 c->rom_patch_loaded ? "ROM patch loaded" :
-				       "no ROM patch loaded");
-	consys_init_ready = true;
 	platform_set_drvdata(pdev, c);
 	return 0;
-
-err_disable_clk:
-	consys_set_reset(c, true);
-	consys_set_bus_clock(c, false);
-	clk_bulk_disable_unprepare(ARRAY_SIZE(c->clks), c->clks);
-err_disable_vcn33:
-	if (c->vcn28)
-		regulator_disable(c->vcn28);
-	if (c->vcn33_bt)
-		regulator_disable(c->vcn33_bt);
-err_disable_vcn18:
-	if (c->vcn18)
-		regulator_disable(c->vcn18);
-	return ret;
 }
 
 static void consys_remove(struct platform_device *pdev)
@@ -684,23 +725,35 @@ static void consys_remove(struct platform_device *pdev)
 	if (!c)
 		return;
 
-	consys_init_ready = false;
-
-	/* Vendor selects gps_lna_state_init again on power-off. */
-	if (c->pctl && c->gps_lna_init)
-		pinctrl_select_state(c->pctl, c->gps_lna_init);
-
-	consys_set_reset(c, true);
-	consys_set_bus_clock(c, false);
-
-	clk_bulk_disable_unprepare(ARRAY_SIZE(c->clks), c->clks);
-	if (c->vcn28)
-		regulator_disable(c->vcn28);
-	if (c->vcn33_bt)
-		regulator_disable(c->vcn33_bt);
-	if (c->vcn18)
-		regulator_disable(c->vcn18);
+	consys_hw_power_off(c);
 }
+
+static int consys_suspend(struct device *dev)
+{
+	struct consys_init *c = dev_get_drvdata(dev);
+
+	if (!c)
+		return 0;
+
+	consys_hw_power_off(c);
+	return 0;
+}
+
+static int consys_resume(struct device *dev)
+{
+	struct consys_init *c = dev_get_drvdata(dev);
+	int ret;
+
+	if (!c)
+		return 0;
+
+	ret = consys_hw_power_on(c);
+	if (ret)
+		dev_err(dev, "CONSYS resume power-on failed: %d\n", ret);
+	return ret;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(consys_pm_ops, consys_suspend, consys_resume);
 
 static const struct of_device_id consys_of_match[] = {
 	{ .compatible = "mediatek,mt6765-consys" },
@@ -714,6 +767,7 @@ static struct platform_driver consys_driver = {
 	.driver = {
 		.name = "consys-init-mt6765",
 		.of_match_table = consys_of_match,
+		.pm = pm_sleep_ptr(&consys_pm_ops),
 	},
 };
 module_platform_driver(consys_driver);
