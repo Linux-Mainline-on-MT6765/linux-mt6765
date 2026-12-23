@@ -98,6 +98,14 @@ EXPORT_SYMBOL_GPL(consys_init_ready);
 #define DEFAULT_ADIE_PINMUX_PHYS	0x10005000ULL
 #define DEFAULT_ADIE_DRV_PHYS		0x10002c00ULL
 
+static const char *const consys_clk_names[] = {
+	"conn",
+	"btif",
+	"md2-26m",
+	"md2-32k",
+	"mdpll-26m",
+};
+
 struct consys_init {
 	struct device *dev;
 
@@ -119,7 +127,7 @@ struct consys_init {
 	void __iomem *adie_pinmux;
 	void __iomem *adie_drv;
 
-	struct clk *clk;
+	struct clk_bulk_data clks[ARRAY_SIZE(consys_clk_names)];
 	struct regulator *vcn18;
 	struct regulator *vcn28;
 	struct regulator *vcn33_bt;
@@ -231,19 +239,16 @@ static int consys_map_adie(struct consys_init *c)
 
 static int consys_get_clock(struct consys_init *c)
 {
-	c->clk = devm_clk_get(c->dev, "conn");
-	if (IS_ERR(c->clk)) {
-		long err = PTR_ERR(c->clk);
+	unsigned int i;
+	int ret;
 
-		c->clk = NULL;
-		if (err == -ENOENT) {
-			dev_warn(c->dev, "no \"conn\" clock; continuing\n");
-			return 0;
-		}
-		dev_err(c->dev, "cannot get \"conn\" clock: %ld\n", err);
-		return err;
-	}
-	return 0;
+	for (i = 0; i < ARRAY_SIZE(consys_clk_names); i++)
+		c->clks[i].id = consys_clk_names[i];
+
+	ret = devm_clk_bulk_get_optional(c->dev, ARRAY_SIZE(c->clks), c->clks);
+	if (ret)
+		dev_err(c->dev, "cannot get clocks: %d\n", ret);
+	return ret;
 }
 
 static int consys_enable_regulator(struct consys_init *c,
@@ -624,12 +629,10 @@ static int consys_probe(struct platform_device *pdev)
 
 	consys_set_reset(c, true);
 
-	if (c->clk) {
-		ret = clk_prepare_enable(c->clk);
-		if (ret) {
-			dev_err(c->dev, "cannot enable \"conn\" clock: %d\n", ret);
-			goto err_disable_vcn33;
-		}
+	ret = clk_bulk_prepare_enable(ARRAY_SIZE(c->clks), c->clks);
+	if (ret) {
+		dev_err(c->dev, "cannot enable clocks: %d\n", ret);
+		goto err_disable_vcn33;
 	}
 
 	/* [CODE] Vendor mt6765: clear conn_clk_dis bit4 @ SPM TOP1_PWR_CTRL. */
@@ -662,8 +665,7 @@ static int consys_probe(struct platform_device *pdev)
 err_disable_clk:
 	consys_set_reset(c, true);
 	consys_set_bus_clock(c, false);
-	if (c->clk)
-		clk_disable_unprepare(c->clk);
+	clk_bulk_disable_unprepare(ARRAY_SIZE(c->clks), c->clks);
 err_disable_vcn33:
 	if (c->vcn28)
 		regulator_disable(c->vcn28);
@@ -691,8 +693,7 @@ static void consys_remove(struct platform_device *pdev)
 	consys_set_reset(c, true);
 	consys_set_bus_clock(c, false);
 
-	if (c->clk)
-		clk_disable_unprepare(c->clk);
+	clk_bulk_disable_unprepare(ARRAY_SIZE(c->clks), c->clks);
 	if (c->vcn28)
 		regulator_disable(c->vcn28);
 	if (c->vcn33_bt)
