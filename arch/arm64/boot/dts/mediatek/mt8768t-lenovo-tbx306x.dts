@@ -1320,12 +1320,21 @@ pmic@34 {
 		compatible = "mediatek,mt6357-battery";
 		monitored-battery = <&bat_profile>;
 		power-supplies = <&mt6370_charger>;
-		io-channels = <&pmic_adc MT6357_AUXADC_BATADC>,
+		/*
+		 * The MT6357 AUXADC battery inputs (BATSNS/ISENSE) are not wired
+		 * on this dual-PMIC design and read full scale; the battery
+		 * voltage is provided by the companion charger PMIC instead,
+		 * while the FGADC coulomb counter and current sense of the
+		 * MT6357 remain usable.
+		 */
+		io-channels = <&mt6370_adc MT6370_CHAN_VBAT>,
+			      <&pmic_adc MT6357_AUXADC_BATADC>,
 			      <&pmic_adc MT6357_AUXADC_BAT_TEMP>;
-		io-channel-names = "batadc", "battemp";
+		io-channel-names = "voltage", "batadc", "battemp";
 		mediatek,r-fg-mohm = <10>;
 		mediatek,rbat-pull-up-ohms = <16900>;
 		mediatek,rbat-pull-up-mv = <1800>;
+		mediatek,fallback-temp-celsius = <25>;
 	};
 };
 
