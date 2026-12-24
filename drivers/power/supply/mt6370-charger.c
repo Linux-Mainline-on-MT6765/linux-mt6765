@@ -21,6 +21,7 @@
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
+#include <linux/string.h>
 #include <linux/workqueue.h>
 
 #define MT6370_REG_HIDDEN_PAS1		0x107
@@ -268,27 +269,33 @@ static int mt6370_chg_otg_of_parse_cb(struct device_node *of,
 				  MT6370_OTG_PIN_EN_MASK);
 }
 
-static void mt6370_chg_sync_tcpm_limit(struct mt6370_priv *priv)
+static int mt6370_chg_match_tcpm_psy(struct power_supply *psy, void *data)
 {
-	struct power_supply *tcpm_psy;
+	struct mt6370_priv *priv = data;
 	union power_supply_propval val;
 	int ret;
 
-	tcpm_psy = power_supply_get_by_name("tcpm-source-psy-mt6370-tcpc.12.auto");
-	if (!tcpm_psy)
-		return;
+	if (!psy->desc || !psy->desc->name ||
+	    !str_has_prefix(psy->desc->name, "tcpm-source-psy-mt6370-tcpc"))
+		return 0;
 
-	ret = power_supply_get_property(tcpm_psy, POWER_SUPPLY_PROP_ONLINE, &val);
+	if (!psy->dev.parent || psy->dev.parent->parent != priv->dev->parent)
+		return 0;
+
+	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &val);
 	if (ret || !val.intval)
-		goto out_put;
+		return 1;
 
-	ret = power_supply_get_property(tcpm_psy,
-					POWER_SUPPLY_PROP_CURRENT_MAX, &val);
+	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_CURRENT_MAX, &val);
 	if (!ret && val.intval >= 500000)
 		mt6370_chg_field_set(priv, F_IAICR, val.intval);
 
-out_put:
-	power_supply_put(tcpm_psy);
+	return 1;
+}
+
+static void mt6370_chg_sync_tcpm_limit(struct mt6370_priv *priv)
+{
+	power_supply_for_each_psy(priv, mt6370_chg_match_tcpm_psy);
 }
 
 static void mt6370_chg_bc12_work_func(struct work_struct *work)
