@@ -1373,6 +1373,24 @@ pmic@34 {
 	regulator-always-on;
 };
 
+/*
+ * Keep vaux18 (MT6357 AUXADC analog supply), vxo22 (26 MHz DCXO supply)
+ * and vmodem enabled; when regulator_late_cleanup disables them at ~30s,
+ * the MT6357 AUXADC reads full scale, pwrap throws an unexpected interrupt
+ * and DVFSRC stops changing OPP levels.
+ */
+&mt6357_vaux18_reg {
+	regulator-always-on;
+};
+
+&mt6357_vxo22_reg {
+	regulator-always-on;
+};
+
+&mt6357_vmodem_reg {
+	regulator-always-on;
+};
+
 &pwrap {
 	status = "okay";
 };
