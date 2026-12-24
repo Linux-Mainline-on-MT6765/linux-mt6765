@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/supply/mediatek,mt6357-battery.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6357 PMIC battery fuel gauge
+
+maintainers:
+  - Anaël Rosset <bakoubak85@gmail.com>
+
+description: |
+  The MT6357 PMIC contains a current sense amplifier and a coulomb
+  counter, which this driver uses together with open-circuit voltage
+  look-up tables to estimate the battery state of charge.
+
+  On boards where the MT6357 auxiliary ADC battery inputs are not wired
+  (dual-PMIC designs using a companion charger PMIC such as the
+  MT6370), the battery voltage must be provided by an external IIO
+  channel through the "voltage" io-channel, while the coulomb counter
+  and current sense of the MT6357 remain usable.
+
+allOf:
+  - $ref: power-supply.yaml#
+
+properties:
+  compatible:
+    const: mediatek,mt6357-battery
+
+  io-channels:
+    minItems: 1
+    maxItems: 3
+    description: |
+      ADC channels used, in order, for the external battery voltage
+      (optional), the MT6357 BATADC battery voltage and the MT6357
+      BAT_TEMP thermistor input.
+
+  io-channel-names:
+    items:
+      - const: voltage
+      - const: batadc
+      - const: battemp
+    minItems: 1
+    description: |
+      "voltage" is optional and takes precedence over "batadc".
+
+  mediatek,r-fg-mohm:
+    default: 10
+    description: Battery current sense resistor, in milliohm.
+
+  mediatek,rbat-pull-up-ohms:
+    default: 16900
+    description: Pull-up resistor of the BAT_TEMP thermistor input.
+
+  mediatek,rbat-pull-up-mv:
+    default: 1800
+    description: Voltage of the rail the BAT_TEMP pull-up resistor is tied to.
+
+  mediatek,fallback-temp-celsius:
+    default: 25
+    description: |
+      Temperature, in degrees Celsius, reported when the battery
+      thermistor cannot be read (missing or out-of-range NTC).
+
+required:
+  - compatible
+  - io-channels
+  - io-channel-names
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/iio/adc/mediatek,mt6357-auxadc.h>
+
+    pmic {
+        pmic_adc: adc {
+            #io-channel-cells = <1>;
+        };
+
+        battery {
+            compatible = "mediatek,mt6357-battery";
+            monitored-battery = <&bat>;
+            io-channels = <&pmic_adc MT6357_AUXADC_BATADC>,
+                          <&pmic_adc MT6357_AUXADC_BAT_TEMP>;
+            io-channel-names = "batadc", "battemp";
+            mediatek,r-fg-mohm = <10>;
+            mediatek,rbat-pull-up-ohms = <16900>;
+            mediatek,rbat-pull-up-mv = <1800>;
+        };
+    };
+...

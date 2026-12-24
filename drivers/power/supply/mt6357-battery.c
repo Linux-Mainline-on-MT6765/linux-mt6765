@@ -65,6 +65,18 @@
 #define MT6357_DEFAULT_PULL_UP_MV	1800
 #define MT6357_AUXADC_VREF_MV		1800
 
+/*
+ * BATON/NTC input is biased above the AUXADC reference when nothing pulls
+ * it low: conversions then clip near full scale and the computed NTC
+ * resistance becomes meaningless (reported as -40 degC on boards whose
+ * battery sense lines are not wired to the MT6357). Treat such readings
+ * as "not available" and let the caller report a sane fallback instead.
+ */
+#define MT6357_NTC_ADC_INVALID_MV	1700
+
+/* Sane room temperature used when the battery NTC cannot be read. */
+#define MT6357_DEFAULT_TEMP_TENTHS	250
+
 struct mt6357_ntc_entry {
 	int temp_tenths;
 	u32 resistance_ohm;
@@ -101,12 +113,14 @@ struct mt6357_battery {
 	struct power_supply *psy;
 	struct power_supply_battery_info *bat_info;
 	struct iio_channel *chan_vbat;
+	struct iio_channel *chan_vbat_ext;
 	struct iio_channel *chan_temp;
 	struct mutex lock;
 	struct mutex state_lock;
 	u32 r_fg_mohm;
 	u32 rbat_pull_up_ohm;
 	u32 rbat_pull_up_mv;
+	int temp_fallback_tenths;
 	bool ocv_initialized;
 	int filtered_ocv_uv;
 	bool soc_initialized;
@@ -118,7 +132,24 @@ struct mt6357_battery {
 
 static int mt6357_battery_read_vbat_uv(struct mt6357_battery *di, int *vbat_uv)
 {
-	int raw, ret;
+	int val, raw, ret;
+
+	/*
+	 * Prefer the external battery voltage channel: on dual-PMIC designs
+	 * (MT6357 + MT6370 charger) the battery voltage is measured by the
+	 * charger PMIC, while the MT6357 AUXADC battery inputs (BATSNS/
+	 * ISENSE/IMP/NAFG) are not wired and read full scale.
+	 */
+	if (di->chan_vbat_ext) {
+		ret = iio_read_channel_processed(di->chan_vbat_ext, &val);
+		if (!ret) {
+			if (val < 0)
+				return -ERANGE;
+
+			*vbat_uv = val * 1000;	/* mV -> uV */
+			return 0;
+		}
+	}
 
 	ret = iio_read_channel_raw(di->chan_vbat, &raw);
 	if (ret < 0)
@@ -160,20 +191,34 @@ static int mt6357_battery_read_temp(struct mt6357_battery *di, int *temp_tenths)
 	u32 vtemp_mv, r_ntc;
 
 	if (!di->chan_temp)
-		return -ENODATA;
+		goto fallback;
 
 	ret = iio_read_channel_raw(di->chan_temp, &raw);
 	if (ret < 0)
-		return ret;
+		goto fallback;
 
 	/* BAT_TEMP: 12-bit, ratio 1:1, VREF 1800 mV */
 	vtemp_mv = (u32)raw * MT6357_AUXADC_VREF_MV / 4096;
+
+	/*
+	 * The NTC voltage must stay below the pull-up rail (1.8 V here):
+	 * readings clipping near full scale mean the thermistor is absent
+	 * or not wired to this PMIC and cannot be converted to a
+	 * meaningful temperature.
+	 */
+	if (vtemp_mv >= MT6357_NTC_ADC_INVALID_MV)
+		goto fallback;
+
 	if (vtemp_mv >= di->rbat_pull_up_mv)
-		return -ENODATA;
+		goto fallback;
 
 	r_ntc = div_u64((u64)di->rbat_pull_up_ohm * vtemp_mv,
 			di->rbat_pull_up_mv - vtemp_mv);
 	*temp_tenths = mt6357_battery_ntc_r_to_temp(r_ntc);
+	return 0;
+
+fallback:
+	*temp_tenths = di->temp_fallback_tenths;
 	return 0;
 }
 
@@ -600,6 +645,18 @@ static int mt6357_battery_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(di->chan_vbat),
 				     "Failed to get batadc IIO channel\n");
 
+	/* Optional external battery voltage channel (see read_vbat_uv). */
+	di->chan_vbat_ext = devm_iio_channel_get(dev, "voltage");
+	if (IS_ERR(di->chan_vbat_ext)) {
+		if (PTR_ERR(di->chan_vbat_ext) == -ENODEV)
+			di->chan_vbat_ext = NULL;
+		else
+			return dev_err_probe(dev, PTR_ERR(di->chan_vbat_ext),
+					     "Failed to get voltage IIO channel\n");
+	} else if (!di->chan_vbat_ext) {
+		return dev_err_probe(dev, -ENODEV, "Empty voltage IIO channel\n");
+	}
+
 	di->chan_temp = devm_iio_channel_get(dev, "battemp");
 	if (IS_ERR(di->chan_temp)) {
 		if (PTR_ERR(di->chan_temp) == -ENODEV)
@@ -623,6 +680,15 @@ static int mt6357_battery_probe(struct platform_device *pdev)
 	device_property_read_u32(dev, "mediatek,rbat-pull-up-mv",
 				 &di->rbat_pull_up_mv);
 
+	{
+		u32 temp_c = MT6357_DEFAULT_TEMP_TENTHS / 10;
+
+		device_property_read_u32(dev, "mediatek,fallback-temp-celsius",
+					 &temp_c);
+		/* Degrees Celsius to tenths of degrees, clamped to a sane range. */
+		di->temp_fallback_tenths = clamp_t(u32, temp_c, 0, 60) * 10;
+	}
+
 	psy_cfg.drv_data = di;
 	psy_cfg.fwnode = dev_fwnode(dev);
 
@@ -641,18 +707,6 @@ static int mt6357_battery_probe(struct platform_device *pdev)
 		return ret;
 
 	platform_set_drvdata(pdev, di);
-
-	{
-		unsigned int ckpdn = 0, con0 = 0, con1 = 0, cur_raw = 0, cic2 = 0;
-		int curr_ua = 0;
-
-		regmap_read(di->regmap, MT6357_BM_TOP_CKPDN_CON0, &ckpdn);
-		regmap_read(di->regmap, MT6357_FGADC_CON0, &con0);
-		regmap_read(di->regmap, MT6357_FGADC_CON1, &con1);
-		mt6357_battery_read_current_ua(di, &curr_ua);
-		regmap_read(di->regmap, MT6357_FGADC_CUR_CON0, &cur_raw);
-		regmap_read(di->regmap, MT6357_FGADC_CUR_CON3, &cic2);
-	}
 
 	return 0;
 }
