@@ -27,6 +27,9 @@
 #define MT6357_FG_MANUFACTURER			"MediaTek"
 #define MT6357_FG_MODEL_NAME			"MT6357"
 
+/* Sane room temperature reported when the NTC thermal zone is absent. */
+#define MT6357_FG_DEFAULT_TEMP_TENTHS	250
+
 #define MT6357_FGADC_CON0_FG_ON			BIT(0)
 
 #define MT6357_FGADC_CON1_CMD			GENMASK(3, 0)
@@ -262,8 +265,7 @@ static int mt6357_fg_read_capacity(struct mt6357_fg *fg, int *capacity)
 	if (ret)
 		return ret;
 
-	ret = thermal_zone_get_temp(fg->tz, &temp_mc);
-	if (!ret)
+	if (fg->tz && !thermal_zone_get_temp(fg->tz, &temp_mc))
 		temp_c = temp_mc / 1000;
 
 	cap = power_supply_batinfo_ocv2cap(fg->bat_info, voltage_uv, temp_c);
@@ -401,12 +403,13 @@ static int mt6357_fg_get_property(struct power_supply *psy,
 		val->intval = clamp_t(s64, charge_uah, INT_MIN, INT_MAX);
 		return 0;
 	case POWER_SUPPLY_PROP_TEMP:
-		ret = thermal_zone_get_temp(fg->tz, &val->intval);
-		if (ret)
-			return ret;
-
-		/* The thermal zone reports milliCelsius. */
-		val->intval /= 100;
+		if (fg->tz && !thermal_zone_get_temp(fg->tz, &val->intval)) {
+			/* The thermal zone reports milliCelsius. */
+			val->intval /= 100;
+		} else {
+			/* No usable NTC: report a sane fallback. */
+			val->intval = MT6357_FG_DEFAULT_TEMP_TENTHS;
+		}
 		return 0;
 	case POWER_SUPPLY_PROP_TEMP_MIN:
 	case POWER_SUPPLY_PROP_TEMP_MAX:
@@ -527,10 +530,13 @@ static int mt6357_fg_probe(struct platform_device *pdev)
 	fg->tz = thermal_zone_get_zone_by_name("battery-thermal");
 	if (IS_ERR(fg->tz)) {
 		ret = PTR_ERR(fg->tz);
-		if (ret == -ENODEV)
-			ret = -EPROBE_DEFER;
-		return dev_err_probe(dev, ret,
-				     "failed to get battery thermal zone\n");
+		if (ret == -ENODEV) {
+			/* Optional: TEMP reports a fallback without a thermal zone. */
+			fg->tz = NULL;
+		} else {
+			return dev_err_probe(dev, ret,
+					     "failed to get battery thermal zone\n");
+		}
 	}
 
 	ret = regmap_read(fg->regmap, MT6357_BM_TOP_CKPDN_CON0, &val);

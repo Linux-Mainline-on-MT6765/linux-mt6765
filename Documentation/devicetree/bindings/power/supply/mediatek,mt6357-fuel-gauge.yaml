@@ -16,6 +16,11 @@ description: |
   counter, while the battery voltage is read through the PMIC
   auxiliary ADC.
 
+  On boards where the MT6357 auxiliary ADC battery inputs are not
+  wired (dual-PMIC designs using a companion charger PMIC such as the
+  MT6370), the "voltage" channel must instead point at an IIO channel
+  providing the battery voltage.
+
 allOf:
   - $ref: power-supply.yaml#
 
