@@ -14,6 +14,7 @@
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/mediatek,mt6765-pinfunc.h>
+#include <dt-bindings/input/input.h>
 
 #include "mt6765.dtsi"
 #include "mt6357.dtsi"
@@ -33,7 +34,7 @@
 		proc-supply = <&mt6357_vproc_reg>;
 		sram-supply = <&mt6357_vsram_proc_reg>;
 
-		status = "disabled";
+		status = "okay";
 	};
 	devinfo {
 		compatible = "mediatek,mt6765-devinfo";
@@ -127,8 +128,8 @@
 		mmc0 = &mmc0;
 		mmc1 = &mmc1;
 		serial0 = &uart0;
-		serial1 = &btif;
-		btif = &btif;
+		//serial1 = &btif;
+		//btif = &btif;
 	};
 
 	chosen {
@@ -156,23 +157,13 @@
 
 	memory@40000000 {
 		device_type = "memory";
-		reg = <0 0x40000000 0 0x80000000>;
+		reg = <0 0x40000000 0 0x70000000>;
 	};
 
 	reserved-memory {
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
-
-		pstore: memory@b0000000 {
-			compatible = "ramoops";
-			reg = <0x00 0xb0000000 0x00 0x400000>;
-			record-size = <0x40000>;
-			console-size = <0x100000>;
-			pmsg-size = <0x100000>;
-			unbuffered;
-			no-map;
-		};
 
 		consys_mem: memory@50000000 {
 			reg = <0x00 0x50000000 0x00 0x400000>;
@@ -267,21 +258,33 @@
 	 * The 8250 node provides MMIO UART access; the child serdev node binds
 	 * the STP bridge driver which registers an stp_host for stp_bt/raw_wmt.
 	 */
-	btif: serial@1100c000 {
-		compatible = "mediatek,mtk-btif";
-		reg = <0 0x1100c000 0 0x1000>;
-		interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>;
-		clocks = <&infracfg CLK_IFR_BTIF>;
-		clock-names = "baud";
-		reg-shift = <2>;
-		reg-io-width = <4>;
-		status = "okay";
+	//btif: serial@1100c000 {
+	//	compatible = "mediatek,mtk-btif";
+	//	reg = <0 0x1100c000 0 0x1000>;
+	//	interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>;
+	//	clocks = <&infracfg CLK_IFR_BTIF>;
+	//	clock-names = "baud";
+	//	reg-shift = <2>;
+	//	reg-io-width = <4>;
+	//	status = "okay";
+//
+	//	btif_stp: bluetooth {
+	//		compatible = "mediatek,mt6765-stp-btif";
+	//		current-speed = <115200>;
+	//		status = "okay";
+	//	};
+	//};
 
-		btif_stp: bluetooth {
-			compatible = "mediatek,mt6765-stp-btif";
-			current-speed = <115200>;
-			status = "okay";
-		};
+	btif_stp: btif@1100c000 {
+		compatible = "mediatek,btif";
+		reg = <0 0x1100c000 0 0x1000>,
+		      <0 0x11000880 0 0x80>,
+		      <0 0x11000900 0 0x80>;
+		interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 132 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 133 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&infracfg CLK_IFR_BTIF>, <&infracfg CLK_IFR_AP_DMA>;
+		clock-names = "btifc", "apdmac";
 	};
 
 	stp_hub_bt {
@@ -342,6 +345,8 @@
 
 		_vmodem-supply = <&mt6357_vmodem_reg>;
 
+		power-domains = <&spm MT6765_POWER_DOMAIN_MD1>;
+
 		clocks = <&infracfg CLK_IFR_CLDMA_BCLK>,
 			 <&infracfg CLK_IFR_CCIF_AP>,
 			 <&infracfg CLK_IFR_CCIF_MD>,
@@ -366,6 +371,54 @@
 		voltage-min-design-microvolt = <3400000>;
 		voltage-max-design-microvolt = <4400000>;
 		internal-resistance-micro-ohms = <100000>;
+
+		ocv-capacity-celsius = <25 10 0>;
+		ocv-capacity-table-0 =
+			<4337000 100>,
+			<4264800 95>,
+			<4207600 90>,
+			<4153300 85>,
+			<4101400 80>,
+			<4053600 75>,
+			<4007300 70>,
+			<3966800 65>,
+			<3922300 60>,
+			<3870700 55>,
+			<3846500 50>,
+			<3823200 45>,
+			<3804000 40>,
+			<3786400 35>,
+			<3768500 30>,
+			<3742200 25>,
+			<3699200 20>,
+			<3683900 15>,
+			<3598200 10>,
+			<3478200 5>,
+			<3020000 0>;
+		ocv-capacity-table-1 =
+			<4345000 100>,
+			<4159200 90>,
+			<4060700 80>,
+			<3966900 70>,
+			<3871900 60>,
+			<3824900 50>,
+			<3789700 40>,
+			<3750300 30>,
+			<3694700 20>,
+			<3469000 10>,
+			<3029000 0>;
+		ocv-capacity-table-2 =
+			<4343000 100>,
+			<4184700 90>,
+			<4057200 80>,
+			<3955800 70>,
+			<3864900 60>,
+			<3820800 50>,
+			<3782300 40>,
+			<3730600 30>,
+			<3682600 20>,
+			<3185600 10>,
+			<3090000 0>;
 	};
 
 	/*
@@ -692,143 +745,204 @@
 			opp-level = <5>;
 		};
 	};
-	cluster0_opp: opp-table-cluster0 {
+	cluster0_opp: opp-table-0 {
 		compatible = "operating-points-v2";
 		opp-shared;
 
 		opp-900000000 {
 			opp-hz = /bits/ 64 <900000000>;
-			opp-microvolt = <600000>;
+			opp-microvolt = <800000>;
+			required-opps = <&cci_opp_459 &dram_opp_low>;
 		};
+
 		opp-979000000 {
 			opp-hz = /bits/ 64 <979000000>;
-			opp-microvolt = <618750>;
+			opp-microvolt = <800000>;
+			required-opps = <&cci_opp_459 &dram_opp_low>;
 		};
+
 		opp-1085000000 {
 			opp-hz = /bits/ 64 <1085000000>;
-			opp-microvolt = <643750>;
+			opp-microvolt = <800000>;
+			required-opps = <&cci_opp_459 &dram_opp_low>;
 		};
+
 		opp-1218000000 {
 			opp-hz = /bits/ 64 <1218000000>;
-			opp-microvolt = <675000>;
+			opp-microvolt = <800000>;
+			required-opps = <&cci_opp_459 &dram_opp_low>;
 		};
+
 		opp-1351000000 {
 			opp-hz = /bits/ 64 <1351000000>;
-			opp-microvolt = <706250>;
+			opp-microvolt = <800000>;
+			required-opps = <&cci_opp_525 &dram_opp_low>;
 		};
+
 		opp-1484000000 {
 			opp-hz = /bits/ 64 <1484000000>;
-			opp-microvolt = <737500>;
+			opp-microvolt = <800000>;
+			required-opps = <&cci_opp_592 &dram_opp_low>;
 		};
+
 		opp-1617000000 {
 			opp-hz = /bits/ 64 <1617000000>;
-			opp-microvolt = <768750>;
+			opp-microvolt = <800000>;
+			required-opps = <&cci_opp_658 &dram_opp_mid>;
 		};
+
 		opp-1750000000 {
 			opp-hz = /bits/ 64 <1750000000>;
 			opp-microvolt = <800000>;
+			required-opps = <&cci_opp_724 &dram_opp_high>;
 		};
+
 		opp-1814000000 {
 			opp-hz = /bits/ 64 <1814000000>;
 			opp-microvolt = <837500>;
+			required-opps = <&cci_opp_763 &dram_opp_high>;
 		};
+
 		opp-1879000000 {
 			opp-hz = /bits/ 64 <1879000000>;
 			opp-microvolt = <875000>;
+			required-opps = <&cci_opp_801 &dram_opp_high>;
 		};
+
 		opp-1944000000 {
 			opp-hz = /bits/ 64 <1944000000>;
 			opp-microvolt = <912500>;
+			required-opps = <&cci_opp_840 &dram_opp_high>;
 		};
+
 		opp-2009000000 {
 			opp-hz = /bits/ 64 <2009000000>;
 			opp-microvolt = <950000>;
+			required-opps = <&cci_opp_878 &dram_opp_high>;
 		};
+
 		opp-2074000000 {
 			opp-hz = /bits/ 64 <2074000000>;
 			opp-microvolt = <987500>;
+			required-opps = <&cci_opp_917 &dram_opp_high>;
 		};
+
 		opp-2139000000 {
 			opp-hz = /bits/ 64 <2139000000>;
 			opp-microvolt = <1025000>;
+			required-opps = <&cci_opp_955 &dram_opp_high>;
 		};
+
 		opp-2215000000 {
 			opp-hz = /bits/ 64 <2215000000>;
 			opp-microvolt = <1068750>;
+			required-opps = <&cci_opp_1000 &dram_opp_high>;
 		};
+
 		opp-2301000000 {
 			opp-hz = /bits/ 64 <2301000000>;
 			opp-microvolt = <1118750>;
+			required-opps = <&cci_opp_1051 &dram_opp_high>;
 		};
 	};
-
-	cluster1_opp: opp-table-cluster1 {
+	cluster1_opp: opp-table-1 {
 		compatible = "operating-points-v2";
 		opp-shared;
 
 		opp-400000000 {
 			opp-hz = /bits/ 64 <400000000>;
-			opp-microvolt = <600000>;
+			opp-microvolt = <800000>;
+			required-opps = <&cci_opp_459 &dram_opp_low>;
 		};
+
 		opp-501000000 {
 			opp-hz = /bits/ 64 <501000000>;
-			opp-microvolt = <631250>;
+			opp-microvolt = <800000>;
+			required-opps = <&cci_opp_459 &dram_opp_low>;
 		};
+
 		opp-542000000 {
 			opp-hz = /bits/ 64 <542000000>;
-			opp-microvolt = <643750>;
+			opp-microvolt = <800000>;
+			required-opps = <&cci_opp_459 &dram_opp_low>;
 		};
+
 		opp-643000000 {
 			opp-hz = /bits/ 64 <643000000>;
-			opp-microvolt = <675000>;
+			opp-microvolt = <800000>;
+			required-opps = <&cci_opp_459 &dram_opp_low>;
 		};
+
 		opp-745000000 {
 			opp-hz = /bits/ 64 <745000000>;
-			opp-microvolt = <706250>;
+			opp-microvolt = <800000>;
+			required-opps = <&cci_opp_525 &dram_opp_low>;
 		};
+
 		opp-846000000 {
 			opp-hz = /bits/ 64 <846000000>;
-			opp-microvolt = <737500>;
+			opp-microvolt = <800000>;
+			required-opps = <&cci_opp_592 &dram_opp_low>;
 		};
+
 		opp-948000000 {
 			opp-hz = /bits/ 64 <948000000>;
-			opp-microvolt = <768750>;
+			opp-microvolt = <800000>;
+			required-opps = <&cci_opp_658 &dram_opp_low>;
 		};
+
 		opp-1050000000 {
 			opp-hz = /bits/ 64 <1050000000>;
 			opp-microvolt = <800000>;
+			required-opps = <&cci_opp_724 &dram_opp_low>;
 		};
+
 		opp-1138000000 {
 			opp-hz = /bits/ 64 <1138000000>;
 			opp-microvolt = <837500>;
+			required-opps = <&cci_opp_763 &dram_opp_low>;
 		};
+
 		opp-1226000000 {
 			opp-hz = /bits/ 64 <1226000000>;
 			opp-microvolt = <875000>;
+			required-opps = <&cci_opp_801 &dram_opp_low>;
 		};
+
 		opp-1314000000 {
 			opp-hz = /bits/ 64 <1314000000>;
 			opp-microvolt = <912500>;
+			required-opps = <&cci_opp_840 &dram_opp_mid>;
 		};
+
 		opp-1402000000 {
 			opp-hz = /bits/ 64 <1402000000>;
 			opp-microvolt = <950000>;
+			required-opps = <&cci_opp_878 &dram_opp_mid>;
 		};
+
 		opp-1491000000 {
 			opp-hz = /bits/ 64 <1491000000>;
 			opp-microvolt = <987500>;
+			required-opps = <&cci_opp_917 &dram_opp_mid>;
 		};
+
 		opp-1579000000 {
 			opp-hz = /bits/ 64 <1579000000>;
 			opp-microvolt = <1025000>;
+			required-opps = <&cci_opp_955 &dram_opp_mid>;
 		};
+
 		opp-1682000000 {
 			opp-hz = /bits/ 64 <1682000000>;
 			opp-microvolt = <1068750>;
+			required-opps = <&cci_opp_1000 &dram_opp_high>;
 		};
+
 		opp-1800000000 {
 			opp-hz = /bits/ 64 <1800000000>;
 			opp-microvolt = <1118750>;
+			required-opps = <&cci_opp_1051 &dram_opp_high>;
 		};
 	};
 
@@ -928,6 +1042,10 @@
 			};
 		};
 
+};
+
+&imgsys {
+	status = "okay";
 };
 
 &cci {
@@ -1608,7 +1726,56 @@
 	};
 };
 
+&mt6357_vaux18_reg {
+	regulator-always-on;
+};
+
+&mt6357_vxo22_reg {
+	regulator-always-on;
+};
+
+&mt6357_vmodem_reg {
+	regulator-always-on;
+};
+
+&cirq {
+	status = "okay";
+};
+
+&mcdi {
+	status = "okay";
+};
+
+
+&keypad {
+	interrupt-parent = <&cirq>;
+	status = "okay";
+	wakeup-source;
+	debounce-delay-ms = <32>;
+	keypad,num-rows = <1>;
+	keypad,num-columns = <2>;
+	linux,keymap = <
+		MATRIX_KEY(0, 0, KEY_VOLUMEUP)
+		MATRIX_KEY(0, 1, KEY_VOLUMEDOWN)
+	>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&keypad_pins>;
+};
+
 &pio {
+	keypad_pins: keypad-pins {
+		pins-row {
+			pinmux = <PINMUX_GPIO92__FUNC_KPROW0>;
+		};
+
+		pins-col {
+			pinmux = <PINMUX_GPIO93__FUNC_KPCOL0>,
+				 <PINMUX_GPIO94__FUNC_KPCOL1>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
 	charger_int_pins: charger-int-pins {
 		pins-int {
 			pinmux = <PINMUX_GPIO2__FUNC_GPIO2>;
@@ -1977,10 +2144,10 @@
 				regulator-max-microvolt = <800000>;
 				regulator-always-on;
 			};
-			//dram {
-			//	compatible = "mediatek,mt6765-dvfsrc-dram";
-			//	operating-points-v2 = <&dram_opp>;
-			//};
+			dram {
+				compatible = "mediatek,mt6765-dvfsrc-dram";
+				operating-points-v2 = <&dram_opp>;
+			};
 		};
 
 	};
