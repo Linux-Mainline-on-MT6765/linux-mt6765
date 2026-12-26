@@ -685,11 +685,15 @@ pvr_jobs_link_geom_frag(struct pvr_job_data *job_data, u32 *job_count)
 		f = get_last_queued_job_scheduled_fence(frag_queue, job_data,
 							i);
 		if (f) {
-			int err = drm_sched_job_add_dependency(&geom_job->base,
-							       f);
-			if (err) {
-				*job_count = i;
-				return err;
+			if (pvr_queue_dm_overlap_enabled()) {
+				geom_job->frag_order_fence = f;
+			} else {
+				int err = drm_sched_job_add_dependency(&geom_job->base,
+								       f);
+				if (err) {
+					*job_count = i;
+					return err;
+				}
 			}
 		}
 

@@ -3,6 +3,7 @@
 
 #include <drm/drm_managed.h>
 #include <drm/gpu_scheduler.h>
+#include <linux/moduleparam.h>
 #include <linux/overflow.h>
 
 #include "pvr_cccb.h"
@@ -24,6 +25,16 @@
 #define CTX_FRAG_CCCB_SIZE_LOG2 15
 #define CTX_GEOM_CCCB_SIZE_LOG2 15
 #define CTX_TRANSFER_CCCB_SIZE_LOG2 15
+
+static bool pvr_enable_dm_overlap;
+module_param_named(enable_dm_overlap, pvr_enable_dm_overlap, bool, 0600);
+MODULE_PARM_DESC(enable_dm_overlap,
+		 "Allow geometry jobs to overlap prior fragment jobs on the same render context (default: false)");
+
+bool pvr_queue_dm_overlap_enabled(void)
+{
+	return READ_ONCE(pvr_enable_dm_overlap);
+}
 
 static int get_xfer_ctx_state_size(struct pvr_device *pvr_dev)
 {
@@ -582,6 +593,20 @@ pvr_queue_prepare_job(struct drm_sched_job *sched_job,
 	 */
 	if (job->type == DRM_PVR_JOB_TYPE_FRAGMENT && job->paired_job)
 		return NULL;
+
+	/*
+	 * When DM overlap is enabled, wait for the previous fragment job to be
+	 * pushed to the fragment CCCB without adding a FW-side UFO wait on its
+	 * GPU completion.
+	 */
+	if (job->frag_order_fence) {
+		struct dma_fence *f = job->frag_order_fence;
+
+		job->frag_order_fence = NULL;
+		if (!dma_fence_is_signaled(f))
+			return f;
+		dma_fence_put(f);
+	}
 
 	/*
 	 * Initialize the done_fence, so we can signal it. This must be done
@@ -1228,6 +1253,8 @@ void pvr_queue_job_cleanup(struct pvr_job *job)
 	pvr_queue_fence_put(job->done_fence);
 	pvr_queue_fence_put(job->cccb_fence);
 	pvr_kccb_fence_put(job->kccb_fence);
+	dma_fence_put(job->frag_order_fence);
+	job->frag_order_fence = NULL;
 
 	if (job->base.s_fence)
 		drm_sched_job_cleanup(&job->base);

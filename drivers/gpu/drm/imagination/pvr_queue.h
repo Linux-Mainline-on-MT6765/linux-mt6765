@@ -143,6 +143,8 @@ struct pvr_queue {
 
 bool pvr_queue_fence_is_native(struct dma_fence *f);
 
+bool pvr_queue_dm_overlap_enabled(void);
+
 int pvr_queue_job_init(struct pvr_job *job, u64 drm_client_id);
 
 void pvr_queue_job_cleanup(struct pvr_job *job);

@@ -64,6 +64,13 @@ struct pvr_job {
 	/** @done_fence: Fence to signal when the job is done. */
 	struct dma_fence *done_fence;
 
+	/**
+	 * @frag_order_fence: Scheduled fence of the prior fragment job when
+	 * DM overlap is enabled, waited on in prepare_job() for CCCB ordering
+	 * without emitting a FW-side UFO wait on the geometry queue.
+	 */
+	struct dma_fence *frag_order_fence;
+
 	/** @pvr_dev: Device pointer. */
 	struct pvr_device *pvr_dev;
 
