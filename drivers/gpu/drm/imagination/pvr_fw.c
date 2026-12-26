@@ -391,6 +391,14 @@ fw_sysdata_init(void *cpu_ptr, void *priv)
 		config_flags |= ROGUE_FWIF_INICFG_DISABLE_DM_OVERLAP;
 
 	fwif_sysdata->config_flags = config_flags;
+
+	drm_info_once(from_pvr_device(pvr_dev),
+		      "FW config: bvnc=%u.%u.%u.%u slc=%uKB config_flags=0x%08x disable_dm_overlap=%u active_pm_latency_ms=%u\n",
+		      pvr_dev->gpu_id.b, pvr_dev->gpu_id.v,
+		      pvr_dev->gpu_id.n, pvr_dev->gpu_id.c,
+		      slc_size_in_kilobytes, config_flags,
+		      !!(config_flags & ROGUE_FWIF_INICFG_DISABLE_DM_OVERLAP),
+		      0U);
 }
 
 static void
