@@ -22,7 +22,13 @@
 #include <linux/firmware.h>
 #include <linux/math.h>
 #include <linux/minmax.h>
+#include <linux/moduleparam.h>
 #include <linux/sizes.h>
+
+static unsigned int pvr_active_pm_latency_ms = 3;
+module_param_named(active_pm_latency_ms, pvr_active_pm_latency_ms, uint, 0444);
+MODULE_PARM_DESC(active_pm_latency_ms,
+		 "Firmware active PM idle latency in milliseconds (default: 3)");
 
 #define FW_MAX_SUPPORTED_MAJOR_VERSION 1
 
@@ -366,7 +372,7 @@ fw_sysinit_init(void *cpu_ptr, void *priv)
 	fwif_sysinit->hw_perf_filter = 0;
 	fwif_sysinit->firmware_perf = FW_PERF_CONF_NONE;
 	fwif_sysinit->initial_core_clock_speed = clock_speed_hz;
-	fwif_sysinit->active_pm_latency_ms = 0;
+	fwif_sysinit->active_pm_latency_ms = pvr_active_pm_latency_ms;
 	fwif_sysinit->gpio_validation_mode = ROGUE_FWIF_GPIO_VAL_OFF;
 	fwif_sysinit->firmware_started = false;
 	fwif_sysinit->marker_val = 1;
@@ -398,7 +404,7 @@ fw_sysdata_init(void *cpu_ptr, void *priv)
 		      pvr_dev->gpu_id.n, pvr_dev->gpu_id.c,
 		      slc_size_in_kilobytes, config_flags,
 		      !!(config_flags & ROGUE_FWIF_INICFG_DISABLE_DM_OVERLAP),
-		      0U);
+		      pvr_active_pm_latency_ms);
 }
 
 static void
@@ -411,7 +417,7 @@ fw_runtime_cfg_init(void *cpu_ptr, void *priv)
 	WARN_ON(!clock_speed_hz);
 
 	runtime_cfg->core_clock_speed = clock_speed_hz;
-	runtime_cfg->active_pm_latency_ms = 0;
+	runtime_cfg->active_pm_latency_ms = pvr_active_pm_latency_ms;
 	runtime_cfg->active_pm_latency_persistant = true;
 	WARN_ON(PVR_FEATURE_VALUE(pvr_dev, num_clusters,
 				  &runtime_cfg->default_dusts_num_init) != 0);
