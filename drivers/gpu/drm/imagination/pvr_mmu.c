@@ -150,13 +150,15 @@ int pvr_mmu_flush_exec(struct pvr_device *pvr_dev, bool wait)
 				  &cmd_mmu_cache_data->mmu_cache_sync_fw_addr);
 	cmd_mmu_cache_data->mmu_cache_sync_update_value = 0;
 
-	err = pvr_kccb_send_cmd(pvr_dev, &cmd_mmu_cache, &slot);
+	err = pvr_kccb_send_cmd(pvr_dev, &cmd_mmu_cache, wait ? &slot : NULL);
 	if (err)
 		goto err_reset_and_retry;
 
-	err = pvr_kccb_wait_for_completion(pvr_dev, slot, HZ, NULL);
-	if (err)
-		goto err_reset_and_retry;
+	if (wait) {
+		err = pvr_kccb_wait_for_completion(pvr_dev, slot, HZ, NULL);
+		if (err)
+			goto err_reset_and_retry;
+	}
 
 	drm_dev_exit(idx);
 
@@ -172,7 +174,7 @@ err_reset_and_retry:
 		goto err_drm_dev_exit; /* Device is lost. */
 
 	/* Retry sending flush request. */
-	err = pvr_kccb_send_cmd(pvr_dev, &cmd_mmu_cache, &slot);
+	err = pvr_kccb_send_cmd(pvr_dev, &cmd_mmu_cache, wait ? &slot : NULL);
 	if (err) {
 		pvr_device_lost(pvr_dev);
 		goto err_drm_dev_exit;
