@@ -122,9 +122,18 @@ static void pvr_queue_fence_release_work(struct work_struct *w)
 static void pvr_queue_fence_release(struct dma_fence *f)
 {
 	struct pvr_queue_fence *fence = container_of(f, struct pvr_queue_fence, base);
-	struct pvr_device *pvr_dev = fence->queue->ctx->pvr_dev;
+	struct pvr_context *ctx = fence->queue->ctx;
 
-	queue_work(pvr_dev->sched_wq, &fence->release_work);
+	/*
+	 * pvr_context_release() may sleep (FW structure cleanup), so only defer
+	 * to sched_wq when this fence holds the very last reference to @ctx.
+	 */
+	if (refcount_dec_not_one(&ctx->ref_count.refcount)) {
+		dma_fence_free(&fence->base);
+		return;
+	}
+
+	queue_work(ctx->pvr_dev->sched_wq, &fence->release_work);
 }
 
 static const char *
@@ -1511,7 +1520,8 @@ int pvr_queue_device_init(struct pvr_device *pvr_dev)
 	if (err)
 		return err;
 
-	pvr_dev->sched_wq = alloc_workqueue("powervr-sched", WQ_UNBOUND, 0);
+	pvr_dev->sched_wq = alloc_workqueue("powervr-sched",
+					    WQ_UNBOUND | WQ_HIGHPRI, 0);
 	if (!pvr_dev->sched_wq)
 		return -ENOMEM;
 
