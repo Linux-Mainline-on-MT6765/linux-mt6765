@@ -210,6 +210,12 @@ struct pvr_device {
 	atomic_t mmu_flush_cache_flags;
 
 	/**
+	 * @mmu_flush_lock: Serializes consuming @mmu_flush_cache_flags and
+	 * queuing the MMU cache flush command in the KCCB.
+	 */
+	struct mutex mmu_flush_lock;
+
+	/**
 	 * @ctx_ids: Array of contexts belonging to this device. Array members
 	 *           are of type "struct pvr_context *".
 	 *

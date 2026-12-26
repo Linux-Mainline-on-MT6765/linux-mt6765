@@ -138,11 +138,20 @@ int pvr_mmu_flush_exec(struct pvr_device *pvr_dev, bool wait)
 	if (!READ_ONCE(pvr_dev->fw_dev.initialised))
 		goto err_drm_dev_exit;
 
+	/*
+	 * Serialize flag consumption and KCCB submission so a concurrent job
+	 * submitter cannot observe zero flags and queue a KICK ahead of this
+	 * MMU cache invalidation command.
+	 */
+	mutex_lock(&pvr_dev->mmu_flush_lock);
+
 	cmd_mmu_cache_data->cache_flags =
 		atomic_xchg(&pvr_dev->mmu_flush_cache_flags, 0);
 
-	if (!cmd_mmu_cache_data->cache_flags)
+	if (!cmd_mmu_cache_data->cache_flags) {
+		mutex_unlock(&pvr_dev->mmu_flush_lock);
 		goto err_drm_dev_exit;
+	}
 
 	cmd_mmu_cache.cmd_type = ROGUE_FWIF_KCCB_CMD_MMUCACHE;
 
@@ -151,6 +160,7 @@ int pvr_mmu_flush_exec(struct pvr_device *pvr_dev, bool wait)
 	cmd_mmu_cache_data->mmu_cache_sync_update_value = 0;
 
 	err = pvr_kccb_send_cmd(pvr_dev, &cmd_mmu_cache, wait ? &slot : NULL);
+	mutex_unlock(&pvr_dev->mmu_flush_lock);
 	if (err)
 		goto err_reset_and_retry;
 

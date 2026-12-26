@@ -25,6 +25,7 @@
 #include <drm/drm_file.h>
 #include <drm/drm_gem.h>
 #include <drm/drm_ioctl.h>
+#include <drm/drm_managed.h>
 #include <drm/drm_print.h>
 
 #include <linux/atomic.h>
@@ -1477,6 +1478,10 @@ pvr_probe(struct platform_device *plat_dev)
 
 	init_rwsem(&pvr_dev->reset_sem);
 
+	err = drmm_mutex_init(drm_dev, &pvr_dev->mmu_flush_lock);
+	if (err)
+		goto err_power_domains_fini;
+
 	pvr_context_device_init(pvr_dev);
 
 	err = pvr_queue_device_init(pvr_dev);
@@ -1526,6 +1531,7 @@ err_queue_fini:
 err_context_fini:
 	pvr_context_device_fini(pvr_dev);
 
+err_power_domains_fini:
 	pvr_power_domains_fini(pvr_dev);
 
 	return err;
