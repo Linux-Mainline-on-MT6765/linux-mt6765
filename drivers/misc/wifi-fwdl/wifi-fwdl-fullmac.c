@@ -6245,6 +6245,9 @@ static int wfwdl_suspend(struct device *dev)
 	if (!w)
 		return 0;
 
+	if (w->ndev != NULL)
+		wfwdl_net_stop(w->ndev);
+
 	WRITE_ONCE(w->fw_ready, false);
 	cancel_delayed_work_sync(&w->poll_work);
 	if (w->irq >= 0)
@@ -6315,6 +6318,10 @@ static int wfwdl_resume(struct device *dev)
 					      msecs_to_jiffies(10));
 			pr_crit("WFWD: resume complete sync0=0x%x\n",
 				rd(w, CONNAC_SW_SYNC0));
+
+			if (w->ndev != NULL && netif_running(w->ndev))
+				wfwdl_net_open(w->ndev);
+
 			return 0;
 		}
 		msleep(10);
