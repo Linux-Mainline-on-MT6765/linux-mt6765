@@ -1173,6 +1173,9 @@ status = "okay";
 		dovdd-supply = <&mt6357_vcamio_reg>;
 		avdd-supply = <&mt6357_vcama_reg>;
 		dvdd-supply = <&mt6357_vcamd_reg>;
+		lens-focus = <&rear_camera_lens>;
+		orientation = <1>;
+		rotation = <90>;
 
 		port {
 			rear_camera_out: endpoint {
@@ -1181,6 +1184,13 @@ status = "okay";
 				remote-endpoint = <&seninf_rear_in>;
 			};
 		};
+	};
+
+	rear_camera_lens: vcm@c {
+		compatible = "dongwoon,dw9768";
+		reg = <0x0c>;
+		vin-supply = <&mt6357_vcamio_reg>;
+		vdd-supply = <&mt6357_vldo28_reg>;
 	};
 };
 
