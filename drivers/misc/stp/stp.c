@@ -481,6 +481,46 @@ static void stp_hub_remove(struct platform_device *pdev)
 		stp_client_destroy(cl);
 }
 
+static int stp_hub_suspend(struct device *dev)
+{
+	struct stp_hub *hub = dev_get_drvdata(dev);
+	struct stp_host *host;
+
+	if (!hub || !hub->host)
+		return 0;
+
+	host = hub->host;
+	stp_host_event(host, STP_EVENT_LINK_DOWN);
+	if (host->ops->close)
+		host->ops->close(host);
+	return 0;
+}
+
+static int stp_hub_resume(struct device *dev)
+{
+	struct stp_hub *hub = dev_get_drvdata(dev);
+	struct stp_host *host;
+	int ret;
+
+	if (!hub || !hub->host)
+		return 0;
+
+	host = hub->host;
+	if (host->ops->open) {
+		ret = host->ops->open(host);
+		if (ret) {
+			dev_err(dev, "STP host resume open failed: %d\n", ret);
+			return ret;
+		}
+	}
+
+	complete_all(&host->ready);
+	stp_host_event(host, STP_EVENT_LINK_UP);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(stp_hub_pm_ops, stp_hub_suspend, stp_hub_resume);
+
 static const struct of_device_id stp_hub_match[] = {
 	{ .compatible = "stp-hub" },
 	{ },
@@ -493,6 +533,7 @@ static struct platform_driver stp_hub_driver = {
 	.driver		= {
 		.name		= "stp-hub",
 		.of_match_table	= stp_hub_match,
+		.pm		= pm_sleep_ptr(&stp_hub_pm_ops),
 	},
 };
 

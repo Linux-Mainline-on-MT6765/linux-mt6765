@@ -643,6 +643,13 @@ static int stp_btif_open(struct stp_host *host)
 	writel(DMA_EN_BIT, b->rx.base + DMA_EN);
 	btif_set(b->dev, b->btif, BTIF_DMA_EN, BTIF_DMA_RX);
 
+	/* Reset the framing state so a resume after Connsys coldboot starts clean. */
+	b->txseq = 0;
+	b->txack = 0;
+	b->rx_state = STP_RX_SYNC;
+	b->rx_count = 0;
+	b->rx_resync = 0;
+
 	/* Let the RX thread process WMT events while we switch modes. */
 	b->open = true;
 	stp_btif_wak(b);

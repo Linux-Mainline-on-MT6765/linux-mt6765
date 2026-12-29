@@ -38,6 +38,7 @@
 struct stp_bt {
 	struct stp_client *cl;
 	struct hci_dev *hdev;
+	bool link_up;
 };
 
 static int stp_bt_open(struct hci_dev *hdev)
@@ -96,7 +97,7 @@ static int stp_bt_send_frame(struct hci_dev *hdev, struct sk_buff *skb)
 	u8 *ptr;
 	int ret;
 
-	if (!bt || !bt->cl)
+	if (!bt || !bt->cl || !READ_ONCE(bt->link_up))
 		return -ENODEV;
 
 	/* Workaround: controller rejects READ_SYNC_TRAIN_PARAMS (0x0c77). */
@@ -164,12 +165,30 @@ static int stp_bt_rx(struct stp_client *cl, const void *buf, size_t len)
 static void stp_bt_event(struct stp_client *cl, enum stp_event ev)
 {
 	struct stp_bt *bt = cl->priv;
+	int ret;
 
 	if (!bt || !bt->hdev)
 		return;
 
-	if (ev == STP_EVENT_LINK_DOWN)
-		hci_dev_close(bt->hdev->id);
+	if (ev == STP_EVENT_LINK_DOWN) {
+		WRITE_ONCE(bt->link_up, false);
+	} else if (ev == STP_EVENT_LINK_UP) {
+		if (test_bit(HCI_UP, &bt->hdev->flags)) {
+			ret = stp_wmt_func_ctrl(cl->host, WMT_DRV_WMT, 1);
+			if (ret) {
+				bt_err("resume WMT FUNC_CTRL(WMT,1) failed: %d\n",
+				       ret);
+				return;
+			}
+			ret = stp_wmt_func_ctrl(cl->host, WMT_DRV_BT, 1);
+			if (ret) {
+				bt_err("resume WMT FUNC_CTRL(BT,1) failed: %d\n",
+				       ret);
+				return;
+			}
+		}
+		WRITE_ONCE(bt->link_up, true);
+	}
 }
 
 static const struct stp_client_ops stp_bt_client_ops = {
@@ -198,6 +217,7 @@ static int stp_bt_probe(struct stp_client *cl)
 
 	bt->cl = cl;
 	bt->hdev = hdev;
+	bt->link_up = true;
 	cl->priv = bt;
 	cl->client_ops = &stp_bt_client_ops;
 
