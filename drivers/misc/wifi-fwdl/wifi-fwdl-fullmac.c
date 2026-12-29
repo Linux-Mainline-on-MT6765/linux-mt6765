@@ -1239,20 +1239,22 @@ static void wfwdl_dmashdl_init(struct wfwdl *w)
 static int wfwdl_set_driver_own(struct wfwdl *w)
 {
 	u32 val;
-	int i;
+	int i, retry;
 
-	val = rd(w, CONN_HIF_ON_LPCTL);
-	wr(w, CONN_HIF_ON_LPCTL, LPCTL_HOST_CLR_OWN);
-	for (i = 0; i < 500; i++) {
+	for (retry = 0; retry < 10; retry++) {
 		val = rd(w, CONN_HIF_ON_LPCTL);
-		if (!(val & LPCTL_HOST_SET_OWN)) {
-			pr_crit("WFWD: driver own lpctl=0x%x\n", val);
-			return 0;
+		wr(w, CONN_HIF_ON_LPCTL, LPCTL_HOST_CLR_OWN);
+		for (i = 0; i < 200; i++) {
+			val = rd(w, CONN_HIF_ON_LPCTL);
+			if (!(val & LPCTL_HOST_SET_OWN)) {
+				pr_crit("WFWD: driver own lpctl=0x%x retry=%d\n", val, retry);
+				return 0;	/* Return with success if the first bit is now 0 */
+			}
+			udelay(1000);
 		}
-		udelay(1000);
 	}
 	pr_crit("WFWD: driver own timeout lpctl=0x%x\n", val);
-	return -ETIMEDOUT;
+	return -ETIMEDOUT;	/* Return a TIMEDOUT code if the first bit remained at 1 */
 }
 
 /* Reclaim driver LP ownership and clear PDMA sleep-protect if firmware/LP
